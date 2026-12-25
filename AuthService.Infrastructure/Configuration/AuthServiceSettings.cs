@@ -1,5 +1,5 @@
 using System.Globalization;
-using System.Text;
+using System.Security.Cryptography;
 using Microsoft.Extensions.Configuration;
 
 namespace AuthService.Infrastructure.Configuration;
@@ -7,9 +7,11 @@ namespace AuthService.Infrastructure.Configuration;
 public sealed record AuthServiceSettings(
     string ConnectionString,
     string AllowedHosts,
-    string JwtSecretKey,
+    string JwtPrivateKeyPem,
+    string JwtKeyId,
     string JwtIssuer,
     string JwtAudience,
+    string EmailPublicBaseUrl,
     int AccessTokenExpirationMinutes,
     int RefreshTokenExpirationDays,
     int PasswordRequiredLength,
@@ -18,14 +20,27 @@ public sealed record AuthServiceSettings(
     bool PasswordRequireUppercase,
     bool PasswordRequireLowercase,
     bool RequireUniqueEmail,
-    bool RequireConfirmedEmail,
     bool RegistrationEnabled)
 {
     public static AuthServiceSettings Load(IConfiguration configuration)
     {
         var connectionString = Required(configuration, "ConnectionStrings:DefaultConnection");
         var allowedHosts = Required(configuration, "AllowedHosts");
-        var secretKey = Required(configuration, "Jwt:SecretKey");
+        var privateKeyPath = Required(configuration, "Jwt:PrivateKeyPath");
+        string privateKeyPem;
+        try
+        {
+            privateKeyPem = File.ReadAllText(privateKeyPath);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                "Configuration 'Jwt:PrivateKeyPath' must point to a readable RSA private-key PEM file.",
+                exception);
+        }
+
+        var keyId = Required(configuration, "Jwt:KeyId");
         var environment = configuration["ASPNETCORE_ENVIRONMENT"] ?? "Production";
 
         if (environment.Equals("Production", StringComparison.OrdinalIgnoreCase) &&
@@ -36,18 +51,61 @@ public sealed record AuthServiceSettings(
                 "Configuration 'AllowedHosts' must not contain '*' in Production.");
         }
 
-        if (Encoding.UTF8.GetByteCount(secretKey) < 32)
+        if (keyId.Length > 128 ||
+            keyId.Any(character =>
+                !char.IsAsciiLetterOrDigit(character) &&
+                character != '.' &&
+                character != '_' &&
+                character != '-'))
         {
             throw new InvalidOperationException(
-                "Configuration 'Jwt:SecretKey' must contain at least 32 UTF-8 bytes.");
+                "Configuration 'Jwt:KeyId' may contain only letters, digits, '.', '_' or '-'.");
+        }
+
+        using (var rsa = RSA.Create())
+        {
+            try
+            {
+                rsa.ImportFromPem(privateKeyPem);
+                var privateKeyCheck = rsa.ExportPkcs8PrivateKey();
+                CryptographicOperations.ZeroMemory(privateKeyCheck);
+            }
+            catch (Exception exception) when (
+                exception is ArgumentException or CryptographicException)
+            {
+                throw new InvalidOperationException(
+                    "Configuration 'Jwt:PrivateKeyPath' must contain a valid RSA private key.",
+                    exception);
+            }
+
+            if (rsa.KeySize < 2048)
+            {
+                throw new InvalidOperationException(
+                    "Configuration 'Jwt:PrivateKeyPath' must use an RSA key of at least 2048 bits.");
+            }
+        }
+
+        var emailPublicBaseUrl = Required(configuration, "Email:PublicBaseUrl");
+        if (!Uri.TryCreate(emailPublicBaseUrl, UriKind.Absolute, out var emailBaseUri) ||
+            (emailBaseUri.Scheme != Uri.UriSchemeHttp && emailBaseUri.Scheme != Uri.UriSchemeHttps) ||
+            emailBaseUri.AbsolutePath != "/" ||
+            !string.IsNullOrEmpty(emailBaseUri.Query) ||
+            !string.IsNullOrEmpty(emailBaseUri.Fragment) ||
+            (environment.Equals("Production", StringComparison.OrdinalIgnoreCase) &&
+             emailBaseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException(
+                "Configuration 'Email:PublicBaseUrl' must be an absolute HTTP(S) origin; Production requires HTTPS.");
         }
 
         return new AuthServiceSettings(
             connectionString,
             allowedHosts,
-            secretKey,
+            privateKeyPem,
+            keyId,
             Required(configuration, "Jwt:Issuer"),
             Required(configuration, "Jwt:Audience"),
+            emailPublicBaseUrl,
             PositiveInt(configuration, "Jwt:AccessTokenExpirationMinutes"),
             PositiveInt(configuration, "Jwt:RefreshTokenExpirationDays"),
             BoundedInt(configuration, "Identity:Password:RequiredLength", minimum: 8, maximum: 100),
@@ -56,7 +114,6 @@ public sealed record AuthServiceSettings(
             RequiredBool(configuration, "Identity:Password:RequireUppercase"),
             RequiredBool(configuration, "Identity:Password:RequireLowercase"),
             RequiredBool(configuration, "Identity:User:RequireUniqueEmail"),
-            RequiredBool(configuration, "Identity:SignIn:RequireConfirmedEmail"),
             OptionalBool(configuration, "Features:RegistrationEnabled", defaultValue: true));
     }
 

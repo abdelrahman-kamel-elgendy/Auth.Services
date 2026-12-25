@@ -7,12 +7,10 @@ An ASP.NET Core Web API starter for account registration, password authenticatio
 JWT access tokens, and refresh-token rotation. It uses ASP.NET Core Identity and
 Entity Framework Core with SQL Server.
 
-> **Project status:** This repository contains an application foundation, not a
-> production-ready identity platform. It now includes an initial EF Core
-> migration, but has no automated test projects, CI/CD pipeline, container or
-> Kubernetes deployment files, health checks, or license. Important security
-> and operational limitations are called out below. Review and address them
-> before production use.
+> **Project status:** Auth Service is a .NET 8 authentication API with RS256
+> signing, a SQL Server/RabbitMQ outbox, health checks, and a local Docker
+> Compose stack. Production still requires a real `IEmailSender`, external
+> secret management, and operational controls. No project license is declared.
 
 ## Contents
 
@@ -64,9 +62,18 @@ requiring each client to implement those operations itself.
 - Verify email/password credentials and issue a signed JWT and refresh token.
 - Rotate a refresh token and revoke the token it replaces.
 - Revoke a refresh token at logout.
-- Change the authenticated user's password.
+- Change or reset a password and revoke refresh sessions.
+- Require email confirmation before login; confirm or resend email instructions.
+- Provide forgot/reset-password flows that do not disclose account existence.
+- Return the authenticated user's profile and log out refresh sessions on all
+  devices.
+- Allow administrators to block/unblock accounts and manage roles.
+- Optionally seed the first administrator from environment-provided secrets.
 - Validate request DTOs with data annotations and a birth-date validator.
 - Apply configured IP-based in-memory rate limits.
+- Sign access tokens with RS256 and publish public signing keys as JWKS.
+- Persist user-registration events in a SQL outbox and publish them to RabbitMQ.
+- Expose process-liveness and SQL Server/RabbitMQ readiness checks.
 - Add security response headers, structured request logging, and exception
   handling middleware.
 - Browse the API with Swagger UI in the Development environment.
@@ -108,10 +115,12 @@ flowchart LR
     end
     subgraph Infra["AuthService.Infrastructure"]
         DbContext["ApplicationDbContext<br/>EF Core SQL Server provider"]
-        JwtImpl["JwtService<br/>JWT and refresh-token creation"]
+        JwtImpl["JwtService<br/>RS256 JWT and refresh-token creation"]
+        Outbox["OutboxPublisher<br/>RabbitMQ confirms and retries"]
     end
     Core["AuthService.Core<br/>entities · DTOs · validation · interface"]
     Sql["SQL Server"]
+    Rabbit["RabbitMQ"]
 
     Client -->|"HTTP / JSON"| Pipeline
     Controller --> DbContext
@@ -119,6 +128,8 @@ flowchart LR
     JwtContract -. "implemented by" .-> JwtImpl
     JwtImpl --> Identity
     DbContext --> Sql
+    DbContext --> Outbox
+    Outbox --> Rabbit
     API -. "uses" .-> Core
     Infra -. "depends on" .-> Core
 ```
@@ -129,8 +140,9 @@ flowchart LR
 | --- | --- |
 | `AuthService.API` | HTTP routes, dependency injection, authentication configuration, Swagger, middleware, startup role seeding, and application configuration. |
 | `AuthService.Core` | Identity entities, request/response DTOs, validation, and the `IJwtService` abstraction. |
-| `AuthService.Infrastructure` | `ApplicationDbContext` EF Core mapping and the `JwtService` implementation. |
-| SQL Server | Stores Identity data, user contact/address records, and refresh-token records. |
+| `AuthService.Infrastructure` | EF Core mapping, RS256 key/JWKS material, JWT service, dependency health checks, and the outbox publisher. |
+| SQL Server | Stores Identity data, user contact/address records, refresh-token records, and pending outbox events. |
+| RabbitMQ | Receives confirmed `UserRegistered` events published from the SQL outbox. |
 
 The API references Core and Infrastructure. Infrastructure references Core.
 Core has no project references. ASP.NET Core's built-in dependency injection
@@ -160,8 +172,7 @@ sequenceDiagram
     API-->>Client: 200 access token + refresh token
 
     Client->>API: POST /api/auth/refresh-token
-    API->>JWT: Validate signature of supplied access token
-    API->>DB: Find active refresh token, revoke it, and save replacement
+    API->>DB: Hash and find refresh token, atomically revoke it and persist replacement
     API-->>Client: 200 replacement token pair
 ```
 
@@ -174,9 +185,14 @@ sequenceDiagram
 - **Middleware pipeline:** Forwarded headers, exception handling, response
   security headers, Serilog request logging, rate limiting, authentication, and
   authorization are registered in `Program.cs`.
+- **Trusted client addresses:** Forwarded headers are processed first and only
+  accepted from IP addresses configured in `ForwardedHeaders:KnownProxies`.
+  Rate limits use the resulting connection IP, never arbitrary client headers.
+- **Consistent errors:** Controller, authentication, validation, and rate-limit
+  errors use the same `success` / `data` / `message` response shape.
 - **Stateless access tokens, stateful refresh tokens:** JWTs are validated
   locally; refresh tokens are looked up and rotated in SQL Server.
-- **Scale-out limitation:** IP rate-limit counters use in-memory storage, so
+- **Scale-out limitation:** Built-in IP rate-limit counters use in-memory storage, so
   they are per process and are not shared across replicas. Refresh-token state
   is in SQL Server and can be shared if all instances use the same database and
   token configuration.
@@ -190,19 +206,21 @@ sequenceDiagram
 | --- | --- |
 | Backend / API | .NET 8, ASP.NET Core Web API |
 | Identity | ASP.NET Core Identity, Identity EF Core stores |
-| Authentication | JWT bearer authentication, `System.IdentityModel.Tokens.Jwt`, Microsoft IdentityModel token validation |
+| Authentication | RS256 JWT bearer authentication, public JWKS endpoint, `System.IdentityModel.Tokens.Jwt` |
 | Data access | Entity Framework Core 8 |
 | Database provider | SQL Server; LocalDB is the checked-in development default |
 | API documentation | Swashbuckle / Swagger UI |
-| Rate limiting | AspNetCoreRateLimit with in-memory counters |
+| Rate limiting | ASP.NET Core fixed-window limiter with in-memory counters |
+| Event delivery | RabbitMQ.Client with a transactional SQL outbox, publisher confirms, and retries |
+| Health | `/health/live` process check and `/health/ready` SQL Server/RabbitMQ checks |
 | Logging | Serilog ASP.NET Core, console sink, rolling file sink |
 | Frontend | None |
 | Infrastructure as code | None found |
-| Containers / orchestration | No Dockerfile, Compose file, or Kubernetes manifests found |
-| CI/CD | No pipeline definitions found |
-| Tests | No test project or test framework configured in the solution |
+| Containers / orchestration | Multi-stage Dockerfile and local SQL Server/RabbitMQ/API Compose stack; no Kubernetes manifests |
+| CI/CD | GitHub Actions integration-test workflow |
+| Tests | xUnit integration tests with `WebApplicationFactory` and SQL Server Testcontainers |
 | Metrics / tracing | No metrics or distributed tracing provider configured |
-| External integrations | SQL Server is the configured data service; no email, OAuth provider, or webhook integration is implemented |
+| External integrations | SQL Server and RabbitMQ are required outside Testing; development email links are logged with tokens redacted; no production mail transport, OAuth provider, or webhook integration is included |
 
 Package versions are declared in the three project files. The projects target
 `net8.0`.
@@ -215,13 +233,30 @@ Package versions are declared in the three project files. The projects target
 ├── .env.development.example
 ├── .env.staging.example
 ├── .env.production.example
+├── .env.compose.example
+├── .dockerignore
+├── Dockerfile
+├── docker-compose.yml
 ├── .gitignore
 ├── README.md
 ├── AuthService.slnx
 ├── docs/
 │   └── environment-variables.md
 ├── scripts/
-│   └── Import-Env.ps1
+│   ├── README.md
+│   ├── Common.ps1
+│   ├── Import-Env.ps1
+│   ├── setup.ps1
+│   ├── run.ps1
+│   ├── run-dev.ps1
+│   ├── build.ps1
+│   ├── test.ps1
+│   ├── test-integration.ps1
+│   ├── migrate.ps1
+│   ├── new-migration.ps1
+│   ├── clean.ps1
+│   ├── generate-jwt-keypair.ps1
+│   └── health-check.ps1
 ├── AuthService.API/
 │   ├── AuthService.API.csproj
 │   ├── Program.cs
@@ -232,8 +267,6 @@ Package versions are declared in the three project files. The projects target
 │   │   └── launchSettings.json
 │   ├── Controllers/
 │   │   └── AuthController.cs
-│   ├── Exceptions/
-│   │   └── ApiExceptions.cs
 │   ├── Middleware/
 │   │   ├── ExceptionHandlingMiddleware.cs
 │   │   └── SecurityHeadersMiddleware.cs
@@ -253,41 +286,53 @@ Package versions are declared in the three project files. The projects target
 │   │   ├── ApplicationRole.cs
 │   │   ├── ApplicationUser.cs
 │   │   ├── RefreshToken.cs
-│   │   ├── UserAddress.cs
-│   │   └── UserPhone.cs
 │   ├── Interfaces/
 │   │   └── IJwtService.cs
 │   └── Validators/
 │       └── DateValidator.cs
-└── AuthService.Infrastructure/
-    ├── AuthService.Infrastructure.csproj
-    ├── Configuration/
-    │   └── AuthServiceSettings.cs
-    ├── Data/
-    │   ├── Migrations/
-    │   │   ├── 20261020112409_InitialCreate.cs
-    │   │   ├── 20261020112409_InitialCreate.Designer.cs
-    │   │   └── ApplicationDbContextModelSnapshot.cs
-    │   └── ApplicationDbContext.cs
-    └── Services/
-        └── JwtService.cs
+├── AuthService.Infrastructure/
+│   ├── AuthService.Infrastructure.csproj
+│   ├── Configuration/
+│   │   └── AuthServiceSettings.cs
+│   ├── Data/
+│   │   ├── Migrations/
+│   │   │   ├── 20261020112409_InitialCreate.cs
+│   │   │   ├── 20261225214600_HashRefreshTokens.cs
+│   │   │   ├── 20261225230000_AddOutboxMessages.cs
+│   │   │   ├── 20261225231000_RemoveNormalizedUsername.cs
+│   │   │   ├── 20261225232000_RemoveUserContactTables.cs
+│   │   │   └── ApplicationDbContextModelSnapshot.cs
+│   │   └── ApplicationDbContext.cs
+│   └── Services/
+│       └── JwtService.cs
+└── tests/
+    └── AuthService.IntegrationTests/
+        ├── Auth/
+        ├── Authorization/
+        ├── Database/
+        ├── Helpers/
+        ├── Infrastructure/
+        ├── Middleware/
+        ├── Security/
+        └── Validation/
 ```
 
 ### Important files
 
-- `AuthService.slnx` lists the API, Core, and Infrastructure projects.
+- `AuthService.slnx` lists the API, Core, Infrastructure, and integration test projects.
 - `AuthService.API/Program.cs` configures services and middleware, applies EF
   Core migrations at startup, and seeds the default roles.
-- `AuthService.API/Controllers/AuthController.cs` implements the five current
-  authentication routes.
+- `AuthService.API/Controllers/AuthController.cs` implements authentication,
+  email, password-recovery, current-user, and session routes.
+- `AuthService.API/Controllers/AdminUsersController.cs` implements
+  Admin-authorized account blocking and role management.
 - `AuthService.API/appsettings.json` and `appsettings.Development.json` are
   intentionally empty; runtime configuration comes from environment variables
   and development user secrets.
 - `AuthService.API/Properties/launchSettings.json` defines Development launch
   profiles. Bind addresses and ports come from `ASPNETCORE_URLS`.
-- `AuthService.API/AuthService.API.http` is an editor HTTP request file. Its
-  current sample still refers to `/weatherforecast`, which is not an
-  implemented endpoint.
+- `AuthService.API/AuthService.API.http` contains sample requests for health,
+  JWKS, login, current-user, refresh, and logout endpoints.
 - `AuthService.Infrastructure/Data/ApplicationDbContext.cs` maps Identity and
   application entities to database tables.
 - `AuthService.Infrastructure/Services/JwtService.cs` creates JWTs and random
@@ -296,8 +341,9 @@ Package versions are declared in the three project files. The projects target
   required runtime settings before the application starts.
 - `docs/environment-variables.md` documents supported settings, unused generic
   template names, secret handling, and environment separation.
-- `scripts/Import-Env.ps1` imports a simple dotenv file into the current
-  PowerShell process for local development.
+- `scripts/` contains shared PowerShell helpers and commands for setup,
+  running, building, testing, migrations, cleanup, and health checks. See
+  [scripts/README.md](scripts/README.md).
 - `.gitignore` excludes build output, local settings, logs, and database files;
   EF Core migration source is kept in version control.
 
@@ -308,7 +354,8 @@ generated artifacts and are not part of the source layout.
 
 ### Required
 
-- .NET 8 SDK.
+- .NET SDK 10 or newer for the `AuthService.slnx` solution, and .NET 8 plus
+  ASP.NET Core 8 runtimes to run the application.
 - SQL Server accessible to the API. The checked-in default uses SQL Server
   LocalDB and is intended for Windows development.
 - Network access to restore NuGet packages on first build.
@@ -320,38 +367,33 @@ generated artifacts and are not part of the source layout.
 - `dotnet-ef` 8.x for authoring EF Core migrations (not required merely to run
   the API if migrations have already been added to the project).
 - A SQL client for examining the database.
+- Docker Desktop or a compatible Docker daemon for integration tests.
 
 There is no frontend toolchain, JavaScript package manager, Python runtime,
-Docker, or Kubernetes requirement for the current source.
+or Kubernetes requirement for the current source.
 
 ## Installation and first run
 
-### 1. Restore and build
+### 1. Automated setup
 
 Run from the repository root:
 
+Run the repository setup script from PowerShell:
+
 ```powershell
-dotnet --info
-dotnet restore .\AuthService.slnx
-dotnet build .\AuthService.slnx
+.\scripts\setup.ps1
 ```
+
+It verifies the SDK, creates local configuration as needed, builds with
+warnings as errors, checks SQL Server access, applies migrations, and verifies
+the seeded roles. See [scripts/README.md](scripts/README.md) for prerequisites
+and individual commands.
 
 ### 2. Configure secrets and database access
 
-Copy the development template and create a local-only signing secret:
-
-```powershell
-Copy-Item .env.development.example .env.development
-dotnet user-secrets init --project .\AuthService.API\AuthService.API.csproj
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$keyBytes = New-Object byte[] 32
-$rng.GetBytes($keyBytes)
-$jwtSecret = [Convert]::ToBase64String($keyBytes)
-$rng.Dispose()
-dotnet user-secrets set "Jwt:SecretKey" `
-  $jwtSecret `
-  --project .\AuthService.API\AuthService.API.csproj
-```
+`setup.ps1` copies the development template and generates a local-only RSA
+private key if it is missing. Configure RabbitMQ and SQL Server as well; the
+Compose quick start below provides local dependencies.
 
 See [Environment and Configuration Strategy](docs/environment-variables.md)
 for all settings and secure staging/production configuration guidance.
@@ -359,12 +401,13 @@ for all settings and secure staging/production configuration guidance.
 ### 3. Create and apply the database schema
 
 The initial migration, `20261020112409_InitialCreate`, creates the Identity and
-application tables. `Program.cs` calls `MigrateAsync()` during startup and then
-seeds the `Admin`, `User`, and `Manager` roles. The startup code catches and
-logs migration errors, then continues starting the web server; a successful
-HTTP startup therefore does not prove the database is ready.
+application tables. Subsequent migrations hash refresh tokens and add the
+`OutboxMessages` table. `Program.cs` calls `MigrateAsync()` during startup and then
+seeds the `Admin`, `User`, and `Manager` roles. Migration failures are logged
+and stop application startup. The follow-up migration hashes existing refresh
+tokens and adds a unique index.
 
-To apply it to another configured database:
+To apply it to another configured database, or to apply a new migration:
 
 ```powershell
 dotnet ef database update `
@@ -382,19 +425,17 @@ step instead of applying schema changes implicitly during application startup.
 ### 4. Run the API
 
 ```powershell
-.\scripts\Import-Env.ps1 .env.development
-dotnet run --project .\AuthService.API\AuthService.API.csproj --no-launch-profile
+.\scripts\run.ps1
 ```
 
-The development template binds to `http://localhost:5170`. ASP.NET Core does
-not load `.env` files automatically; import the template or set environment
-variables directly. In Development, open
+The development template binds to `http://localhost:5170`. The script imports and validates `.env.development` before starting. In
+Development, open
 [http://localhost:5170/swagger](http://localhost:5170/swagger).
 
 ### 5. Verify startup
 
 ```powershell
-Invoke-WebRequest http://localhost:5170/swagger/index.html
+.\scripts\health-check.ps1
 ```
 
 Swagger returning HTTP 200 verifies the HTTP application is responding. Also
@@ -405,11 +446,12 @@ database-backed features require a valid schema and connection.
 
 ```mermaid
 flowchart TD
-    SDK["Install .NET 8 SDK"] --> Restore["Restore NuGet packages"]
-    Restore --> Config["Set database connection and JWT secret"]
-    Config --> Migration["Create / review / apply EF migration"]
-    Migration --> Run["Run AuthService.API"]
-    Run --> Verify["Check Swagger and database logs"]
+    SDK["Install supported .NET SDK and .NET 8 runtime"] --> Setup["scripts/setup.ps1"]
+    Setup --> Config["Create local environment settings"]
+    Config --> Sql["Verify SQL connectivity"]
+    Sql --> Migration["Apply EF migrations and verify roles"]
+    Migration --> Run["scripts/run.ps1 or scripts/run-dev.ps1"]
+    Run --> Verify["scripts/health-check.ps1"]
 ```
 
 ## Configuration and environment variables
@@ -420,17 +462,11 @@ automatically. The complete list of supported variables, types, examples,
 security levels, unused generic template values, and recommendations is in
 [docs/environment-variables.md](docs/environment-variables.md).
 
-Load the local example in PowerShell:
+Setup and run scripts load the ignored local environment file automatically:
 
 ```powershell
-Copy-Item .env.development.example .env.development
-.\scripts\Import-Env.ps1 .env.development
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$keyBytes = New-Object byte[] 32
-$rng.GetBytes($keyBytes)
-$env:Jwt__SecretKey = [Convert]::ToBase64String($keyBytes)
-$rng.Dispose()
-dotnet run --project .\AuthService.API\AuthService.API.csproj --no-launch-profile
+.\scripts\setup.ps1
+.\scripts\run.ps1
 ```
 
 Use .NET User Secrets for local-only secret storage where practical. Staging
@@ -444,7 +480,7 @@ limited, and define:
 | Rule | Limit |
 | --- | --- |
 | All endpoints | 60 requests per minute per client IP |
-| `POST:/api/auth/login` | 5 requests per minute per client IP |
+| Registration, login, forgot password, and confirmation resend | 5 requests per minute per client IP |
 
 The counters use in-memory storage and reset when the process restarts. Limits
 are not coordinated across multiple replicas.
@@ -459,9 +495,10 @@ return `404`. There is no general-purpose feature-flag system.
 
 ### Workflow
 
-1. Create or select a SQL Server database and configure the connection string.
+1. Start SQL Server and RabbitMQ; Docker Compose can run both locally.
 2. Ensure a tracked EF migration exists and apply it.
-3. Import `.env.development.example` and configure a local JWT secret.
+3. Import `.env.development.example`, generate an RSA key pair, and set
+   `Email__PublicBaseUrl` to the public origin used for generated links.
 4. Run `dotnet watch --no-launch-profile --project .\AuthService.API\AuthService.API.csproj`.
 5. Use Swagger UI or an HTTP client to exercise `/api/auth` routes.
 6. Run `dotnet build .\AuthService.slnx` after changes.
@@ -477,8 +514,8 @@ custom watch configuration is included.
 - Inspect console output and, when `Logging__FilePath` is set, rolling files
   under the configured log path (the development template writes to
   `AuthService.API/logs/auth-service-*.log`).
-- Check the SQL Server connection and migration state separately from the HTTP
-  process; startup currently logs migration exceptions and continues.
+-   Check the SQL Server connection and migration state separately from the HTTP
+  process; startup applies migrations and stops if they fail.
 - Swagger is registered only in Development.
 
 ### Configuration precedence
@@ -496,18 +533,23 @@ ASP.NET Core model validation before the action executes.
 
 ### Authentication and authorization
 
-- Public routes: registration, login, refresh, logout.
-- Protected route: change password, requiring
+- Public routes include registration, login, refresh, logout, email confirmation,
+  resend confirmation, forgot password, and reset password.
+- `GET /api/auth/me`, logout-all, and change-password require
   `Authorization: Bearer <access-token>`.
-- Access tokens are HMAC-SHA256 JWTs with subject, email, username, `userId`,
-  token ID, and Identity role claims.
-- Identity is configured to require unique email and, for passwords, uppercase,
-  lowercase, digit, and a minimum length of six characters. Registration and
-  password-change DTOs impose the stricter minimum of eight and additionally
-  require a character from `@$!%*?&`.
-- Email confirmation is disabled for sign-in.
-- `LoginRequest.RememberMe` is accepted but is not used by the current login
-  action.
+- User-management routes under `/api/admin/users` require the `Admin` role.
+- Access tokens are RS256 JWTs with a `kid`, subject, email, username, `userId`,
+  token ID, Identity role claims, and a hashed Identity security-stamp claim.
+- Public RSA key discovery is available at `/.well-known/jwks.json`.
+- Block/unblock, role changes, password changes/resets, and logout-all update
+  session state so old access tokens are rejected immediately.
+- Identity is configured to require unique email and uses one configured
+  password policy for registration and password changes. Failed password
+  attempts enable account lockout.
+- Email confirmation is mandatory for login. Set `Email__PublicBaseUrl` to a
+  trusted public origin; request Host headers are not used to build email links.
+- The development sender logs email links with the token redacted. No production
+  mail transport is included.
 
 ### Endpoints
 
@@ -515,12 +557,21 @@ ASP.NET Core model validation before the action executes.
 | --- | --- | --- | --- |
 | `POST` | `/api/auth/register` | Public | Create a user and assign the `User` role. |
 | `POST` | `/api/auth/login` | Public | Check credentials and issue access and refresh tokens. |
-| `POST` | `/api/auth/refresh-token` | Public | Validate the supplied token pair, revoke the old refresh token, and issue a replacement pair. |
-| `POST` | `/api/auth/logout` | Public | Revoke the refresh token supplied as a JSON string. |
+| `POST` | `/api/auth/refresh-token` | Public | Rotate a refresh token; only the refresh token is required. |
+| `POST` | `/api/auth/logout` | Public | Revoke the refresh token supplied in a JSON object. |
+| `GET` | `/api/auth/confirm-email` | Public | Confirm email using the user ID and encoded Identity token in the query. |
+| `POST` | `/api/auth/resend-confirmation` | Public | Resend confirmation instructions without disclosing account state. |
+| `POST` | `/api/auth/forgot-password` | Public | Request a reset link with a non-enumerating response. |
+| `POST` | `/api/auth/reset-password` | Public | Reset a password using the user ID and encoded Identity token. |
+| `GET` | `/api/auth/me` | Bearer JWT | Return the current user's profile and roles. |
+| `POST` | `/api/auth/logout-all` | Bearer JWT | Revoke all of the user's outstanding refresh tokens. |
 | `POST` | `/api/auth/change-password` | Bearer JWT | Change the authenticated user's password. |
-
-There are no implemented forgot-password or reset-password routes, despite
-request DTOs for those future flows.
+| `POST` | `/api/admin/users/{userId}/block` | Admin role | Block an account and revoke its refresh tokens. |
+| `POST` | `/api/admin/users/{userId}/unblock` | Admin role | Unblock an account. |
+| `PUT` | `/api/admin/users/{userId}/roles` | Admin role | Replace an account's roles; last-admin removal is rejected. |
+| `GET` | `/.well-known/jwks.json` | Public | Publish the RSA public signing key set. |
+| `GET` | `/health/live` | Public | Report process liveness without dependency checks. |
+| `GET` | `/health/ready` | Public | Check SQL Server and RabbitMQ readiness. |
 
 ### Register
 
@@ -540,9 +591,14 @@ Content-Type: application/json
 }
 ```
 
-`middleName` and `profileURL` are present on the request DTO but are not currently
-copied to the user entity by the registration action. Birth dates in the future
-are rejected. A successful action returns HTTP 200:
+`middleName` and `profileURL` are copied to the new user. User creation and
+default-role assignment are committed together, so a role-assignment failure
+does not leave a partial account. Birth dates in the future are rejected.
+New accounts are unconfirmed and a confirmation link is sent through
+`IEmailSender`; login remains unavailable until confirmation.
+If sending fails, registration returns HTTP 503 but retains the account so the
+user can request another confirmation email. A successful action returns
+HTTP 200:
 
 ```json
 {
@@ -584,7 +640,7 @@ The expiry timestamp and JWT lifetime both use
 
 ### Refresh
 
-Send both the expired access token and current refresh token:
+Send the current refresh token; an access token is not required:
 
 ```http
 POST /api/auth/refresh-token
@@ -593,7 +649,6 @@ Content-Type: application/json
 
 ```json
 {
-  "accessToken": "<expired-access-token>",
   "refreshToken": "<current-refresh-token>"
 }
 ```
@@ -603,21 +658,17 @@ Success returns:
 ```json
 {
   "accessToken": "<replacement-signed-jwt>",
-  "refreshToken": "<replacement-opaque-token>"
+  "refreshToken": "<replacement-opaque-token>",
+  "expiresAt": "2026-10-20T11:15:00Z"
 }
 ```
 
-The previous refresh-token record is marked revoked. The implementation
-validates the supplied access-token signature while allowing an expired token
-for this flow. In this refresh-specific validation path, issuer and audience
-validation are also disabled, and the code does not require the access token to
-actually be expired. Do not treat refresh validation as equivalent to normal
-bearer authentication; see [Security](#security).
+Refresh tokens are stored as SHA-256 hashes. Rotation conditionally revokes the
+old token and saves its replacement in one transaction, with
+`ReplacedByTokenId` pointing from the old row to the replacement. Reuse of a
+rotated token revokes all outstanding refresh tokens for that user.
 
 ### Logout
-
-The action binds the request body directly to a string, so send a JSON string
-(not an object):
 
 ```http
 POST /api/auth/logout
@@ -625,12 +676,37 @@ Content-Type: application/json
 ```
 
 ```json
-"<refresh-token>"
+{
+  "refreshToken": "<refresh-token>"
+}
 ```
 
-The action revokes a matching active token and returns
-`{"message":"Logged out successfully"}`. Logout currently does not require an
-access token.
+Logout revokes a matching non-expired token and does not require an access
+token.
+
+### Email and password recovery
+
+Forgot-password and confirmation-resend requests return the same success
+message whether or not an eligible account exists. Confirmation links use
+`Email__PublicBaseUrl` and contain URL-safe encoded Identity tokens. Reset a
+password by posting `userId`, the encoded `token`, `password`, and
+`confirmPassword` to `/api/auth/reset-password`; successful reset revokes all
+refresh sessions and invalidates existing access tokens.
+
+### Current user and all-device logout
+
+`GET /api/auth/me` returns the signed-in user's profile and current roles.
+`POST /api/auth/logout-all` revokes every refresh token and invalidates all
+issued access tokens for that user. It requires a bearer token.
+
+### Administrator user management
+
+Administrators can block or unblock a user with the corresponding `POST`
+routes, and replace roles with `PUT /api/admin/users/{userId}/roles`, using
+`{"roles":["Manager"]}`. Blocking and role changes revoke refresh sessions and
+invalidate old access tokens. The service rejects removal or blocking of the
+last administrator and prevents an administrator from blocking their own
+account.
 
 ### Change password
 
@@ -650,19 +726,19 @@ Content-Type: application/json
 
 ### Error responses and status codes
 
-The API currently has a mix of response shapes: Identity errors are returned
-as arrays, action errors as objects, model-state errors use ASP.NET Core's
-automatic API-controller response, and the exception middleware returns the
-`ApiResponse<T>` envelope. Clients should use HTTP status codes as the primary
-signal and tolerate these different bodies.
+Action, authentication, rate-limit, and validation failures use the common
+`success` / `data` / `message` response envelope. Validation details are in
+`validationErrors`; Identity operation details are in `errors`.
 
 | Status | Meaning in current routes |
 | --- | --- |
 | `200` | Operation succeeded. |
 | `400` | Invalid DTO or rejected Identity operation, such as weak password. |
 | `401` | Invalid credentials, invalid/expired token, blocked account, or missing authorization. |
-| `404` | Authenticated user was not found during password change. |
+| `404` | Route unavailable or requested user was not found. |
+| `409` | Operation would remove or block the last administrator. |
 | `429` | Configured rate limit exceeded. |
+| `503` | Registration succeeded, but confirmation-email delivery failed. |
 | `500` | Unexpected controller failure; the database may also be unavailable. |
 
 No webhooks are implemented.
@@ -684,31 +760,30 @@ keys, and maps Identity tables to these explicit names:
 | `UserLogins` | External login records; no external login flow is implemented. |
 | `RoleClaims` | Role claims. |
 | `UserTokens` | Identity user tokens. |
-| `UserPhones` | User phone contact records. |
-| `UserAddresses` | User address records. |
-| `RefreshTokens` | Refresh-token value, expiry, issue/revocation metadata, and owner. |
+| `RefreshTokens` | Hashed refresh-token value, expiry, issue/revocation metadata, and owner. |
+| `OutboxMessages` | User-registration event payloads, publication state, retry schedule, and claim lock. |
 
 ### Relationships and indexes
 
-- A user has many phone records, addresses, and refresh-token records.
-- Each phone, address, and refresh token belongs to one user.
-- These relationships use cascading delete behavior.
+- A user has many refresh-token records, with cascading delete behavior.
 - Identity configures its standard primary and identity indexes, including
   normalized user and role lookup indexes.
 - The application context defines primary keys and selected string lengths for
-  application-owned tables. It does not declare additional application query
-  indexes.
-- `RefreshTokens.Token` is currently stored as a raw string. Treat database
-  access as sensitive and consider storing a one-way token hash before
-  production use.
+  application-owned tables.
+- Refresh-token hashes have a unique index for lookup and collision protection.
 
 ### Migrations and initialization
 
-The initial migration is checked in. Startup invokes `MigrateAsync()` and then
-seeds the `Admin`, `User`, and `Manager` roles. If migration/role setup fails,
-the exception is logged and swallowed, and the server continues to run. This
-can leave an apparently available API with an unusable database. Monitor startup
-logs and add a readiness check before deploying.
+The initial, refresh-token hashing, outbox, and cleanup migrations are checked
+in. The cleanup migrations drop `Roles.NormalizedUsername` and the
+`UserPhones`/`UserAddresses` tables. Applying them permanently deletes any
+values stored in that column and any records in those tables; export or migrate
+needed data before deploying them. Startup invokes `MigrateAsync()` and then
+seeds the `Admin`, `User`, and `Manager`
+roles. When all `BootstrapAdmin__Email`, `BootstrapAdmin__Username`, and
+`BootstrapAdmin__Password` values are configured, startup creates a confirmed
+Admin account only if no Admin already exists. A migration or seed failure is
+logged without credentials and stops startup.
 
 See [Create and apply the database schema](#3-create-and-apply-the-database-schema)
 for database update commands.
@@ -733,39 +808,46 @@ For a production SQL Server deployment:
 - ASP.NET Core Identity password hashing and user management.
 - JWT validation of issuer, audience, lifetime, signing key, and bearer scheme
   for authenticated routes.
-- HMAC-SHA256 JWT signing and cryptographically random 32-byte refresh-token
-  values.
+- RS256 JWT signing with a configured private PEM key, `kid` header, and
+  public-key discovery at `/.well-known/jwks.json`.
+- Cryptographically random 32-byte refresh-token values.
+- SHA-256 refresh-token hashes at rest, unique token hashes, transactional
+  rotation, replay detection, and session revocation after password changes.
 - Refresh-token expiry and revocation checks during refresh/logout.
+- Account lockout after five failed password attempts.
 - Configurable request rate limiting.
 - Security response headers including `X-Content-Type-Options`,
   `X-Frame-Options`, `Referrer-Policy`, and `Permissions-Policy`.
 - HSTS on non-Development HTTPS requests.
-- Generic login failure responses reduce direct account enumeration through
-  different messages for unknown users versus wrong passwords.
+- Generic login failure responses use the same message for unknown users,
+  wrong passwords, and locked accounts.
+- Email confirmation is mandatory for login; forgot-password and resend
+  responses do not disclose whether an account exists.
+- A hashed Identity security-stamp claim invalidates access JWTs after password
+  changes/resets, logout-all, account blocking, or role changes.
 
 ### Production security checklist
 
-- Replace the committed example JWT secret with a unique random secret from a
-  secret manager. Rotate it using a planned token invalidation process.
+- Supply an RSA private-key PEM file and matching key ID through a secret mount
+  or secret manager; no private key is committed in `appsettings.json` or source.
 - Enforce HTTPS at the edge and application. Configure trusted forwarded
   headers only for known reverse proxies.
 - Use least-privilege SQL credentials, encrypted transport, restricted network
   access, backups, and audited access.
-- Hash refresh tokens at rest; add unique constraints/indexes and concurrency
-  handling for rotation.
-- Make refresh-token rotation transactional and test concurrent reuse / replay
-  behavior.
-- Add account lockout or equivalent abuse protections. The current login calls
-  `CheckPasswordSignInAsync` with lockout-on-failure disabled.
-- Ensure role assignment succeeds during registration. The current code does
-  not check the result of `AddToRoleAsync`.
+- Use RabbitMQ TLS for remote brokers and ensure the broker certificate is
+  trusted and matches `RabbitMQ__Host`.
+- Configure each trusted forwarded-header proxy explicitly. Untrusted
+  `X-Forwarded-*` values are ignored.
 - Do not expose development error details, Swagger, or sensitive logs publicly.
-- Review personal data in logs: authentication actions currently log email
-  addresses.
+- Authentication logs may contain email addresses. Never add passwords,
+  refresh tokens, access tokens, email-action tokens, or signing keys to logs.
+- The included development email sender logs links only after redacting the
+  token query parameter. Production must provide an `IEmailSender`; no mail
+  transport is bundled.
 - Configure an appropriate CSP for every deployed surface and test it with the
   actual Swagger/static content served in Development.
-- Add readiness/health checks that verify required dependencies before routing
-  traffic.
+- Configure `/health/live` and `/health/ready` probes; readiness checks SQL
+  Server and RabbitMQ.
 - Add security tests, dependency vulnerability scanning, and a documented
   response process.
 
@@ -773,22 +855,15 @@ This repository has no formal encryption-at-rest configuration; database,
 backup, and disk encryption must be configured in the chosen SQL Server hosting
 environment. Passwords are managed by Identity rather than stored in plaintext.
 
-The regular bearer authentication path validates issuer, audience, lifetime,
-and signing key. The refresh-token helper intentionally disables lifetime
-validation so an expired access token can be used, and also sets issuer and
-audience validation to false. The refresh endpoint does not check that the
-access token is expired. Treat this as a hardening item: require the intended
-issuer/audience in refresh validation, enforce the expected algorithm, and
-explicitly define whether the refresh flow accepts only expired access tokens.
-The refresh helper does check for the HMAC-SHA256 algorithm after validating
-the token. The application checks that a signing key exists, but does not
-enforce a minimum key length; enforce a secure key policy in deployment and
-validation.
-
-The `ReplacedByTokenId` assignment currently stores the prior token's ID on the
-new token record, despite the property's name suggesting a forward reference.
-Review and correct that relationship before relying on it for audit or replay
-detection.
+The API requires an RSA private key of at least 2048 bits at startup. The
+refresh flow uses opaque hashed tokens and does not rely on an access-token JWT.
+Registration events are stored with the user transaction and delivered to
+RabbitMQ at least once; downstream consumers should be idempotent. The built-in
+rate limiter is process-local; use a gateway or distributed limiter if rate
+limits must be consistent across replicas.
+Production email delivery is an integration responsibility: implement and
+register an `IEmailSender`. The default non-Development sender intentionally
+fails rather than logging live links.
 
 ### Vulnerability reporting
 
@@ -799,35 +874,47 @@ disclosure. No dedicated security contact is defined in this repository.
 
 ## Testing and quality
 
-There is currently no test project in `AuthService.slnx` and no unit,
-integration, or end-to-end test framework/configuration in the repository.
-There is no coverage threshold or CI validation gate.
+`tests/AuthService.IntegrationTests` exercises the ASP.NET Core pipeline and
+SQL Server persistence using xUnit, `WebApplicationFactory`, and a disposable
+SQL Server Testcontainer. The outbox publisher test also uses a RabbitMQ
+Testcontainer. The shared fixture applies EF migrations, seeds the
+`User`, `Manager`, and `Admin` roles, then resets application tables between
+tests with Respawn. Tests are serialized against the shared container.
 
 Available baseline validation:
 
 ```powershell
 dotnet restore .\AuthService.slnx
 dotnet build .\AuthService.slnx --no-restore
+dotnet test .\tests\AuthService.IntegrationTests\AuthService.IntegrationTests.csproj
 ```
 
-These commands compile the projects; they do not verify database connectivity,
-migrations, token security, rate limits, or endpoint behavior. Before a
-production release, add:
+Docker Desktop or another Docker-compatible daemon must be running for the
+integration test command. The tests boot SQL Server and RabbitMQ automatically;
+no local dependency installation or manual database setup is required. A test-only JWT key
+and reduced logging levels are configured by the test factory and
+`tests/AuthService.IntegrationTests/appsettings.Test.json`. Never reuse that
+key outside test runs. `.env.integration` documents the test environment name;
+it does not contain credentials and is not loaded by the application.
 
-- Unit tests for DTO validation, token creation/validation, and refresh-token
-  state transitions.
-- Integration tests using a disposable SQL Server-compatible database and the
-  actual ASP.NET Core pipeline.
-- API contract tests for request/response shapes, authorization, and error
-  statuses.
-- Security tests for invalid signatures, issuer/audience, expiry, refresh-token
-  replay, blocked users, and rate limiting.
-- Coverage reporting with an explicit team-defined threshold.
+Coverage includes registration/email confirmation, password recovery and
+validation, login/lockout, JWT claims/signature/lifetime/session invalidation,
+refresh rotation/replay/concurrency/expiry, logout-all, password changes,
+administrator block/role management, bootstrap-admin seeding, migrations,
+Identity and refresh-token persistence, cascade deletes, security headers,
+exception handling, and rate limiting. Role-gated probe endpoints are used
+only to exercise authorization policies in integration tests.
+
+Tests use unique Bogus-backed identities and a Respawn database reset. They
+share one SQL Server container per test collection and run sequentially to
+avoid reset races. CI runs this suite on a GitHub-hosted Linux runner, where Docker is available,
+and uploads the TRX test report even on failure.
 
 ## CI/CD and releases
 
-No GitHub Actions, Azure Pipelines, other CI workflow, release automation, or
-versioning policy is present.
+The GitHub Actions integration pipeline is defined in
+`.github/workflows/integration-tests.yml`. There is no release automation or
+versioning policy.
 
 ### Recommended pipeline stages
 
@@ -848,8 +935,8 @@ reversible and data-safe.
 
 ### Current deployment support
 
-The repository contains a standard ASP.NET Core project and local launch
-profiles. It contains no Dockerfile, Compose file, Kubernetes manifests,
+The repository contains a standard ASP.NET Core project, local launch profiles,
+a Dockerfile, and a local Docker Compose stack. It contains no Kubernetes manifests,
 Terraform/Bicep templates, cloud-specific deployment configuration, or staging
 environment definition.
 
@@ -887,15 +974,30 @@ hosting plan, database, networking, identity, TLS, logging, secrets, migration
 stage, and scaling independently. This repository does not include Azure
 resources or a validated cloud deployment guide.
 
-### Docker and Kubernetes
+### Docker Compose
 
-No Docker or Kubernetes assets are provided; there is no supported one-command
-container or cluster deployment. A production containerization effort should
-use a non-root runtime image, externalized secrets, a read-only filesystem where
-practical, explicit health probes, resource limits, and graceful shutdown.
-Kubernetes deployment additionally needs a deployment/service/ingress,
-secret/config management, autoscaling policy, and SQL connectivity. These are
-recommendations, not existing project files.
+The Compose stack runs the API, SQL Server, and RabbitMQ for local development.
+Copy `.env.compose.example` to `.env.compose`, replace its placeholders, and
+generate a local RSA key pair:
+
+```powershell
+Copy-Item .env.compose.example .env.compose
+.\scripts\generate-jwt-keypair.ps1
+```
+
+Set `JWT_PRIVATE_KEY_PATH` to the generated private-key file path and
+`JWT_KEY_ID` to the generated key ID in `.env.compose`, then start the stack:
+
+```powershell
+docker compose --env-file .env.compose up --build
+```
+
+The API is available at `http://localhost:8080`; Swagger is enabled for this
+local Development environment. Compose mounts the private key as a file secret,
+waits for SQL Server and RabbitMQ health checks, and persists both dependencies
+in named volumes. Do not reuse the sample local credentials outside development.
+For production, use managed dependencies and platform-managed signing secrets.
+There are no Kubernetes manifests.
 
 ### Rollback
 
@@ -916,14 +1018,13 @@ assume an application rollback can reverse a destructive schema migration.
 
 ### Not configured
 
-- No metrics exporter, distributed tracing, health-check endpoint, alert rules,
-  dashboard, centralized log sink, or readiness/liveness probe is included.
+- No metrics exporter, distributed tracing, alert rules, dashboard, or
+  centralized log sink is included. `/health/live` reports process health;
+  `/health/ready` checks SQL Server and RabbitMQ.
 
 For production, centralize logs, restrict access and retention, redact personal
 data, and alert on sustained 5xx responses, database connectivity/migration
-failures, elevated 401/429 rates, and latency. Add `/health/live` and
-`/health/ready` endpoints with distinct liveness and dependency-readiness
-semantics before configuring orchestrator probes.
+failures, elevated 401/429 rates, and latency.
 
 ## Performance and scaling
 
@@ -936,9 +1037,8 @@ semantics before configuring orchestrator probes.
 - The in-memory rate limiter does not provide consistent limits across
   instances. Replace it with a distributed store or gateway-level limits when
   scaling out.
-- The application defines no custom query indexes for contact/address or
-  refresh-token lookups. Profile real query plans and add indexes based on
-  measured traffic and migration review.
+- The application defines no custom query indexes for contact/address lookups.
+  Refresh-token hashes have a unique lookup index.
 - No benchmark or load-test results are included. Do not infer capacity from a
   successful local build or smoke check.
 
@@ -988,8 +1088,8 @@ artifacts. A formal license and contribution policy require maintainer approval.
 
 The schema may not exist in the configured database. Verify the SQL Server
 connection and apply the checked-in migration with `dotnet ef database update`.
-Startup currently logs migration errors and continues, so a listening HTTP
-port alone is not a database health check.
+Startup applies migrations and stops on failure, so the process will not serve
+requests against an uninitialized database.
 
 ### `dotnet ef` cannot find a migration or DbContext.
 
@@ -999,8 +1099,10 @@ project. See the migration commands above.
 
 ### The API fails during startup because the JWT key is missing.
 
-Set `Jwt__SecretKey`. The application throws an explicit configuration error
-when the key is absent. Use a secure unique value of at least 32 bytes.
+Set `Jwt__PrivateKeyPath` to a readable RSA private-key PEM file of at least
+2048 bits and set `Jwt__KeyId`. The application validates both at startup.
+Generate a local key with `scripts\generate-jwt-keypair.ps1`; never commit the
+private key.
 
 ### Swagger is unavailable.
 
@@ -1016,35 +1118,24 @@ secret, issuer, and audience. A blocked account cannot log in or refresh.
 
 ### A request returns 429.
 
-Check the per-IP rules in `IpRateLimiting` and wait for the configured one-minute
-window. Counters are in memory and shared only within one process.
+Check `RateLimiting__GlobalPermitLimit`, `RateLimiting__LoginPermitLimit`, and
+`RateLimiting__WindowSeconds`, then wait for the configured window. Counters
+are in memory and shared only within one process.
 
 ### LocalDB is unavailable on this operating system.
 
 LocalDB is Windows-oriented. Configure `ConnectionStrings__DefaultConnection`
 to a reachable SQL Server instance suitable for your environment.
 
-### The sample `.http` request returns 404.
-
-`AuthService.API.http` still contains a template `/weatherforecast` request.
-That route is not implemented. Use the `/api/auth` routes documented above.
-
 ## Roadmap and current limitations
 
 The following items are not implemented or configured today; they are candidates
 for future work, not delivery commitments:
 
-- Add startup readiness checks that accurately reflect database availability;
-  the initial EF migration is now checked in.
-- Add unit, integration, and security test projects plus CI enforcement.
-- Improve refresh-token handling with hashing at rest, unique indexes,
-  transactional rotation, and replay/concurrency tests.
-- Add account lockout, email verification, forgot/reset password workflows,
-  and safe role-assignment failure handling.
-- Standardize error response contracts across endpoints.
-- Add health checks, metrics, distributed tracing, centralized log export, and
-  operational alerts.
-- Add container and cloud deployment assets if those deployment targets are
+- Add metrics, distributed tracing, centralized log export, and operational
+  alerts.
+- Add a production email delivery provider and email integration monitoring.
+- Add Kubernetes/cloud deployment assets if those deployment targets are
   adopted.
 - Define release/versioning policy, support channels, contribution policy, and
   project license.
@@ -1080,19 +1171,18 @@ dotnet --info
 dotnet restore .\AuthService.slnx
 dotnet build .\AuthService.slnx --no-restore
 
-# Run with hot reload
-.\scripts\Import-Env.ps1 .env.development
-dotnet watch --no-launch-profile --project .\AuthService.API\AuthService.API.csproj
+# Run setup, API, or API with hot reload
+.\scripts\setup.ps1
+.\scripts\run.ps1
+.\scripts\run-dev.ps1
 
-# Run using the bind URLs in the imported environment
-dotnet run --project .\AuthService.API\AuthService.API.csproj --no-launch-profile
+# Run unit/integration tests
+.\scripts\test.ps1
+.\scripts\test-integration.ps1
 
 # Check the local Swagger endpoint (development template)
 Invoke-WebRequest http://localhost:5170/swagger/index.html
 ```
-
-No `dotnet test` command can currently run project tests because the solution
-contains no test project.
 
 ### Glossary
 

@@ -4,6 +4,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using AuthService.Core.DTOs;
 using AuthService.Core.Entities;
 using AuthService.Core.Interfaces;
 using AuthService.Infrastructure.Configuration;
@@ -14,14 +15,19 @@ public class JwtService : IJwtService
 {
     private readonly AuthServiceSettings _settings;
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly JwtKeyMaterial _keyMaterial;
 
-    public JwtService(AuthServiceSettings settings, UserManager<ApplicationUser> userManager)
+    public JwtService(
+        AuthServiceSettings settings,
+        UserManager<ApplicationUser> userManager,
+        JwtKeyMaterial keyMaterial)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
+        _keyMaterial = keyMaterial ?? throw new ArgumentNullException(nameof(keyMaterial));
     }
 
-    public async Task<string> GenerateAccessToken(ApplicationUser user)
+    public async Task<AccessTokenResult> GenerateAccessToken(ApplicationUser user)
     {
         if (user == null) throw new ArgumentNullException(nameof(user));
         if (string.IsNullOrEmpty(user.Email)) throw new InvalidOperationException("User email is null or empty");
@@ -33,14 +39,16 @@ public class JwtService : IJwtService
             new(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty),
             new(JwtRegisteredClaimNames.UniqueName, user.UserName ?? string.Empty),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
-            new("userId", user.Id.ToString())
+            new("userId", user.Id.ToString()),
+            new("securityStampHash", HashSecurityStamp(user.SecurityStamp ?? string.Empty))
         };
 
         var roles = await _userManager.GetRolesAsync(user);
         claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_settings.JwtSecretKey));
-        var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+        var credentials = new SigningCredentials(
+            _keyMaterial.SigningKey,
+            SecurityAlgorithms.RsaSha256);
 
         var token = new JwtSecurityToken(
             issuer: _settings.JwtIssuer,
@@ -50,7 +58,9 @@ public class JwtService : IJwtService
             signingCredentials: credentials
         );
 
-        return new JwtSecurityTokenHandler().WriteToken(token);
+        return new AccessTokenResult(
+            new JwtSecurityTokenHandler().WriteToken(token),
+            token.ValidTo);
     }
 
     public string GenerateRefreshToken()
@@ -61,29 +71,15 @@ public class JwtService : IJwtService
         return Convert.ToBase64String(randomNumber);
     }
 
-    public ClaimsPrincipal GetPrincipalFromExpiredToken(string token)
+    public string HashRefreshToken(string refreshToken)
     {
-        if (string.IsNullOrEmpty(token))
-            throw new ArgumentNullException(nameof(token));
+        ArgumentException.ThrowIfNullOrWhiteSpace(refreshToken);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
+    }
 
-        var tokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateAudience = false,
-            ValidateIssuer = false,
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_settings.JwtSecretKey)),
-            ValidateLifetime = false
-        };
-
-        var tokenHandler = new JwtSecurityTokenHandler();
-        var principal = tokenHandler.ValidateToken(token, tokenValidationParameters, out SecurityToken securityToken);
-
-        if (securityToken is not JwtSecurityToken jwtSecurityToken ||
-            !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
-        {
-            throw new SecurityTokenException("Invalid token");
-        }
-
-        return principal;
+    public string HashSecurityStamp(string securityStamp)
+    {
+        ArgumentNullException.ThrowIfNull(securityStamp);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(securityStamp)));
     }
 }

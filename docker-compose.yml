@@ -1,0 +1,94 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SQL_SA_PASSWORD:?Set SQL_SA_PASSWORD in .env.compose}
+    ports:
+      - "${SQL_PORT:-1433}:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: authservice
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env.compose}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  authservice:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      AllowedHosts: localhost;127.0.0.1
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=AuthServiceDb;User Id=sa;Password='${SQL_SA_PASSWORD:?Set SQL_SA_PASSWORD in .env.compose}';Encrypt=True;TrustServerCertificate=True;MultipleActiveResultSets=True"
+      Jwt__PrivateKeyPath: /run/secrets/jwt-private-key.pem
+      Jwt__KeyId: ${JWT_KEY_ID:?Set JWT_KEY_ID in .env.compose}
+      Jwt__Issuer: AuthService
+      Jwt__Audience: AuthServiceClient
+      Jwt__AccessTokenExpirationMinutes: "15"
+      Jwt__RefreshTokenExpirationDays: "7"
+      Identity__Password__RequireDigit: "true"
+      Identity__Password__RequiredLength: "8"
+      Identity__Password__RequireNonAlphanumeric: "false"
+      Identity__Password__RequireUppercase: "true"
+      Identity__Password__RequireLowercase: "true"
+      Identity__User__RequireUniqueEmail: "true"
+      Email__PublicBaseUrl: http://localhost:${AUTH_HTTP_PORT:-8080}
+      RabbitMQ__Host: rabbitmq
+      RabbitMQ__Port: "5672"
+      RabbitMQ__UseSsl: "false"
+      RabbitMQ__Username: authservice
+      RabbitMQ__Password: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env.compose}
+      RabbitMQ__VirtualHost: /
+      RabbitMQ__Exchange: auth.events
+      RabbitMQ__Queue: authservice.user-registered
+      RabbitMQ__RoutingKey: user.registered
+      RabbitMQ__PollIntervalSeconds: "2"
+      RabbitMQ__BatchSize: "10"
+      RabbitMQ__LockDurationSeconds: "60"
+    ports:
+      - "${AUTH_HTTP_PORT:-8080}:8080"
+    secrets:
+      - jwt-private-key
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+
+secrets:
+  jwt-private-key:
+    file: ${JWT_PRIVATE_KEY_PATH:?Set JWT_PRIVATE_KEY_PATH in .env.compose}
+
+volumes:
+  sqlserver-data:
+  rabbitmq-data:

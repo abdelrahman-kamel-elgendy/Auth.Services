@@ -1,12 +1,13 @@
 using AuthService.Core.Entities;
-using System.Security.Claims;
+using AuthService.Core.DTOs;
 
 namespace AuthService.Core.Interfaces
 {
     public interface IJwtService
     {
-        Task<string> GenerateAccessToken(ApplicationUser user);
+        Task<AccessTokenResult> GenerateAccessToken(ApplicationUser user);
         string GenerateRefreshToken();
-        ClaimsPrincipal GetPrincipalFromExpiredToken(string token);
+        string HashRefreshToken(string refreshToken);
+        string HashSecurityStamp(string securityStamp);
     }
 }

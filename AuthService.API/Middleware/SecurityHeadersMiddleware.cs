@@ -15,9 +15,6 @@ public class SecurityHeadersMiddleware(RequestDelegate next, IWebHostEnvironment
         // X-Frame-Options: DENY
         headers.XFrameOptions = "DENY";
 
-        // X-XSS-Protection: 1; mode=block
-        headers.XXSSProtection = "1; mode=block";
-
         // Referrer-Policy: strict-origin-when-cross-origin
         headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
 
