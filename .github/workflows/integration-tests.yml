@@ -1,0 +1,43 @@
+name: Integration tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  integration-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore AuthService.slnx
+
+      - name: Build
+        run: dotnet build AuthService.slnx --no-restore --configuration Release
+
+      - name: Run SQL Server integration tests
+        run: >-
+          dotnet test tests/AuthService.IntegrationTests/AuthService.IntegrationTests.csproj
+          --no-build --no-restore --configuration Release
+          --logger "trx;LogFileName=integration-tests.trx"
+          --results-directory TestResults
+
+      - name: Publish test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: TestResults/*.trx
+          if-no-files-found: warn

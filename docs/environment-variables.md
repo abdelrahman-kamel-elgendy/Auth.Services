@@ -11,7 +11,7 @@ keys shown below; it does **not** load dotenv files automatically.
 flowchart TD
     Defaults["No secret-bearing appsettings defaults"]
     EnvFile["Ignored local .env file"]
-    Loader["scripts/Import-Env.ps1"]
+    Loader["scripts/Common.ps1<br/>setup / run / migration scripts"]
     UserSecrets[".NET User Secrets<br/>Development only"]
     SecretStore["Platform secret manager"]
     Env["Process environment variables"]
@@ -32,9 +32,11 @@ flowchart TD
 Configuration precedence follows the ASP.NET Core WebApplication defaults:
 environment variables override appsettings and User Secrets. The checked-in
 appsettings files intentionally contain no application settings. Local secrets
-can be supplied with `.NET User Secrets`; staging and production secrets must
-come from the hosting platform's secret manager. The dotenv importer is for
-local convenience only and sets values in its current PowerShell process.
+can be supplied through the ignored `.env.development` file or .NET User
+Secrets; staging and production secrets must come from the hosting platform's
+secret manager. The PowerShell scripts import dotenv values into their current
+process and pass them to child processes; the API itself does not parse dotenv
+files.
 
 Use the native ASP.NET Core keys (`ASPNETCORE_ENVIRONMENT`,
 `ASPNETCORE_URLS`, and double-underscore nested configuration keys) rather
@@ -55,30 +57,39 @@ configuration; **Low** means non-sensitive metadata.
 | `ASPNETCORE_URLS` | Kestrel bind addresses and ports. | Semicolon-separated URLs | `http://localhost:5170` | No | High | Bind a local loopback address in development; bind the container interface behind a trusted TLS-terminating proxy in production. |
 | `AllowedHosts` | ASP.NET Core host filtering allowlist. | Semicolon-separated host names | `localhost;127.0.0.1` | Yes | High | Explicit service hostnames; wildcard `*` is rejected in Production. |
 | `ConnectionStrings__DefaultConnection` | SQL Server connection string used by EF Core and Identity. | SQL Server connection string | LocalDB string in `.env.development.example` | Yes | Critical | LocalDB for Windows development; managed SQL Server with encryption and least-privilege identity elsewhere. |
-| `Jwt__SecretKey` | HMAC-SHA256 signing and validation key for access JWTs. | Secret string, at least 32 UTF-8 bytes | Injected random 32+ byte secret | Yes | Critical | Generate a unique cryptographically random secret; keep outside the repository and rotate deliberately. |
+| `Jwt__PrivateKeyPath` | Path to the RSA private-key PEM used to sign access JWTs. | Readable PEM file with an RSA key of at least 2048 bits | `secrets/auth-service-private.pem` | Yes | Critical | Mount the key from a secret manager; never commit or log the private key. |
+| `Jwt__KeyId` | JWT header key ID and JWKS key identifier. | 1-128 ASCII letters, digits, `.`, `_`, or `-` | `authservice-prod-2026-01` | Yes | High | Assign a unique ID to each signing key; publish the corresponding public key at `/.well-known/jwks.json`. |
 | `Jwt__Issuer` | JWT issuer claim and bearer validation issuer. | Non-empty string | `AuthService` | Yes | High | Stable, environment-specific identifier; match issuance and validation. |
 | `Jwt__Audience` | JWT audience claim and bearer validation audience. | Non-empty string | `AuthService-Clients` | Yes | High | Restrict to intended clients and keep consistent across API and token consumers. |
+| `Email__PublicBaseUrl` | Public origin used for confirmation and reset links; request Host headers are ignored. | Absolute HTTP(S) origin | `https://auth.example.com` | Yes | High | Use the externally reachable API origin; Production requires HTTPS. |
 | `Jwt__AccessTokenExpirationMinutes` | Access JWT lifetime and login response expiry. | Positive integer | `15` | Yes | High | Short lifetime appropriate to clients and risk; current samples use 15 minutes. |
 | `Jwt__RefreshTokenExpirationDays` | Lifetime of persisted refresh-token records. | Positive integer | `7` | Yes | High | Use a limited lifetime aligned with session policy; current samples use 7 days. |
 | `Identity__Password__RequireDigit` | Identity password digit requirement. | Boolean | `true` | Yes | High | `true`. |
-| `Identity__Password__RequiredLength` | Identity minimum password length. | Integer from 8 to 100 | `8` | Yes | High | At least `8`; consider a longer passphrase-friendly limit after reviewing API DTO validation. |
-| `Identity__Password__RequireNonAlphanumeric` | Identity special-character requirement. | Boolean | `false` | Yes | High | `false` is consistent with the current policy; request DTOs independently require one of a fixed special-character set. |
+| `Identity__Password__RequiredLength` | Identity minimum password length, used by both registration and password changes. | Integer from 8 to 100 | `8` | Yes | High | Set the single password policy here; both password flows use ASP.NET Core Identity validation. |
+| `Identity__Password__RequireNonAlphanumeric` | Identity special-character requirement. | Boolean | `false` | Yes | High | `false` is consistent with the current policy; no separate DTO password complexity rule is applied. |
 | `Identity__Password__RequireUppercase` | Identity uppercase-letter requirement. | Boolean | `true` | Yes | High | `true` to preserve current behavior. |
 | `Identity__Password__RequireLowercase` | Identity lowercase-letter requirement. | Boolean | `true` | Yes | High | `true` to preserve current behavior. |
 | `Identity__User__RequireUniqueEmail` | Require unique email addresses in Identity. | Boolean | `true` | Yes | High | `true`. |
-| `Identity__SignIn__RequireConfirmedEmail` | Require confirmed email for sign-in. | Boolean | `false` | Yes | High | `true` only after implementing and testing email delivery/confirmation; current code has no email sender. |
+| `BootstrapAdmin__Email` | Email for the first seeded administrator. Configure with username and password; optional. | Email address | Not set | No | High | Configure all three bootstrap values only through a secret manager. |
+| `BootstrapAdmin__Username` | Username for the first seeded administrator. Configure with email and password; optional. | Non-empty string | Not set | No | Moderate | Choose a unique administrative username. |
+| `BootstrapAdmin__Password` | Initial first-administrator password. Configure with email and username; optional. | Secret string | Injected secret | No | Critical | Set through a secret manager; Identity validates it and the application never logs it. |
 | `Features__RegistrationEnabled` | Enable or hide the public registration route. | Boolean | `true` | No | High | Explicitly set per environment; consider `false` where account creation is controlled elsewhere. Missing value defaults to `true`. |
-| `IpRateLimiting__EnableEndpointRateLimiting` | Enable endpoint-specific rate limits. | Boolean | `true` | Yes operationally | High | `true`. |
-| `IpRateLimiting__StackBlockedRequests` | Count blocked requests toward limits. | Boolean | `false` | Yes operationally | Moderate | `false`, unless a reviewed policy requires otherwise. |
-| `IpRateLimiting__RealIpHeader` | Header used by rate limiting for the client IP. | Header name | `X-Real-IP` | Yes operationally | High | Only trust a header overwritten by a known reverse proxy; do not accept client-supplied IP headers from the public internet. |
-| `IpRateLimiting__ClientIdHeader` | Optional client identifier header read by the rate-limit package. | Header name | `X-ClientId` | Yes operationally | Moderate | Keep configured consistently with the package; do not treat a caller-controlled value as authentication. |
-| `IpRateLimiting__HttpStatusCode` | Status returned when the limiter blocks a request. | HTTP status integer | `429` | Yes operationally | Moderate | `429`. |
-| `IpRateLimiting__GeneralRules__0__Endpoint` | First rate-limit rule endpoint matcher. | String | `*` | Yes operationally | High | `*` for the global baseline. |
-| `IpRateLimiting__GeneralRules__0__Period` | First rate-limit rule window. | AspNetCoreRateLimit period string | `1m` | Yes operationally | Moderate | Use a small, explicit window. |
-| `IpRateLimiting__GeneralRules__0__Limit` | First rule maximum request count. | Positive integer | `60` | Yes operationally | High | Tune to expected traffic and abuse risk; monitor 429s. |
-| `IpRateLimiting__GeneralRules__1__Endpoint` | Login-specific rate-limit matcher. | String | `POST:/api/auth/login` | Yes operationally | High | Keep a stricter rule for login. |
-| `IpRateLimiting__GeneralRules__1__Period` | Login rule window. | AspNetCoreRateLimit period string | `1m` | Yes operationally | Moderate | `1m` is the current sample. |
-| `IpRateLimiting__GeneralRules__1__Limit` | Maximum login requests in the window. | Positive integer | `5` | Yes operationally | High | Tune conservatively; this limiter is currently in-memory and per process. |
+| `RateLimiting__GlobalPermitLimit` | Maximum requests per client IP in the fixed window. | Positive integer | `60` | No | High | Tune to traffic and abuse risk; counters are in-memory per process. |
+| `RateLimiting__LoginPermitLimit` | Maximum login requests per client IP in the fixed window. | Positive integer | `5` | No | High | Keep stricter than the global limit; account lockout is also enabled. |
+| `RateLimiting__WindowSeconds` | Fixed-window length for both rate-limit policies. | Positive integer seconds | `60` | No | Moderate | Keep a short, explicit window. |
+| `ForwardedHeaders__KnownProxies__0` | IP address of a trusted reverse proxy allowed to supply forwarded headers. Add numeric entries for additional proxies. | IP address | None | No | High | Leave unset unless deployed behind a known proxy; never trust caller-supplied forwarding headers. |
+| `RabbitMQ__Host` | RabbitMQ broker hostname. | Hostname | `localhost` | Yes outside Testing | High | Use the broker's internal DNS name in containers and a private network endpoint in deployed environments. |
+| `RabbitMQ__Port` | RabbitMQ AMQP(S) port. | Integer from 1 to 65535 | `5672` locally, `5671` with TLS | No (defaults to `5672`) | Moderate | Use `5671` with TLS enabled for remote production brokers. |
+| `RabbitMQ__UseSsl` | Enable TLS with normal certificate validation for the RabbitMQ connection. | Boolean | `false` locally, `true` in staging/production | No (defaults to `false`) | High | Enable for remote brokers and ensure the host name matches the broker certificate. |
+| `RabbitMQ__Username` | RabbitMQ application username. | Non-empty string | `authservice` | Yes outside Testing | High | Use a dedicated least-privilege account. |
+| `RabbitMQ__Password` | RabbitMQ application password. | Secret string | Injected secret | Yes outside Testing | Critical | Supply from a secret manager; never reuse development credentials. |
+| `RabbitMQ__VirtualHost` | RabbitMQ virtual host. | String | `/` | No (defaults to `/`) | Moderate | Give this service a dedicated virtual host where practical. |
+| `RabbitMQ__Exchange` | Durable topic exchange for outbox events. | Non-empty string | `auth.events` | Yes outside Testing | Low | Keep the exchange name consistent with consumers. |
+| `RabbitMQ__Queue` | Durable queue bound for registration events. | Non-empty string | `authservice.user-registered` | Yes outside Testing | Low | Provision consumers with the matching queue and binding. |
+| `RabbitMQ__RoutingKey` | Routing key used for user registration events. | Non-empty string | `user.registered` | Yes outside Testing | Low | Treat this value as part of the event contract. |
+| `RabbitMQ__PollIntervalSeconds` | Delay between empty/error outbox batches. | Positive integer | `2` | No (defaults to `2`) | Moderate | Tune to expected event rate and broker recovery behavior. |
+| `RabbitMQ__BatchSize` | Maximum outbox rows claimed per batch. | Positive integer | `10` | No (defaults to `10`) | Moderate | Keep batches bounded to limit lock duration and memory use. |
+| `RabbitMQ__LockDurationSeconds` | Outbox claim lease duration. | Positive integer | `60` | No (defaults to `60`) | Moderate | Keep longer than expected publish time; expired claims are retried. |
 | `Serilog__MinimumLevel__Default` | Minimum application log event level. | Serilog level enum | `Information` | No | Moderate | `Information` in production; `Debug` only in local development. |
 | `Serilog__MinimumLevel__Override__Microsoft` | Framework log level override. | Serilog level enum | `Warning` | No | Low | `Warning`. |
 | `Serilog__MinimumLevel__Override__System` | System log level override. | Serilog level enum | `Warning` | No | Low | `Warning`. |
@@ -99,8 +110,9 @@ is read as:
 configuration["Jwt:AccessTokenExpirationMinutes"]
 ```
 
-AspNetCoreRateLimit arrays use numeric indexes:
-`IpRateLimiting__GeneralRules__0__Endpoint`.
+Rate-limit values use the built-in ASP.NET Core fixed-window rate limiter.
+Forwarded-header proxy addresses use numeric indexes, for example
+`ForwardedHeaders__KnownProxies__0`.
 
 ### Generic template variables and implementation status
 
@@ -117,39 +129,41 @@ sense that a capability is configured.
 | `APP_DEBUG` | No independent debug switch. Use `ASPNETCORE_ENVIRONMENT` and log-level settings; never use a debug flag to expose production details. |
 | `API_VERSION`, `API_PREFIX` | Fixed route contract `/api/auth`, not an environment setting. |
 | `API_TIMEOUT` | No application-level outbound HTTP client exists to configure. |
-| `API_RATE_LIMIT` | Not a single value: use the two explicit AspNetCoreRateLimit rule sets above. |
+| `API_RATE_LIMIT` | Not a single value: use `RateLimiting__GlobalPermitLimit` and `RateLimiting__LoginPermitLimit`. |
 | `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSL` | EF Core is currently SQL Server-specific. Use one canonical `ConnectionStrings__DefaultConnection` to avoid ambiguous composition of credentials/options. |
-| `JWT_SECRET` | Use `Jwt__SecretKey`. There is no separate refresh-token signing key: refresh tokens are opaque random values. |
+| `JWT_SECRET` | Not used. Configure `Jwt__PrivateKeyPath` and `Jwt__KeyId`; refresh tokens are opaque random values. |
 | `JWT_EXPIRES_IN` | Use `Jwt__AccessTokenExpirationMinutes` as an integer number of minutes. |
 | `REFRESH_TOKEN_SECRET` | Not applicable; refresh-token values are random and persisted. |
 | `REFRESH_TOKEN_EXPIRES` | Use `Jwt__RefreshTokenExpirationDays` as an integer number of days. |
 | `ENCRYPTION_KEY`, `SESSION_SECRET` | No application-level encryption key or server-side web session is implemented. Database/password hashing mechanisms have their own keys/configuration. |
 | `CORS_ORIGINS` | CORS middleware/policies are not configured. Do not enable cross-origin access by adding an unused variable. |
-| `CACHE_PROVIDER`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `CACHE_TTL` | No distributed cache exists. AspNetCoreRateLimit uses process-local in-memory storage. |
+| `CACHE_PROVIDER`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `CACHE_TTL` | No distributed cache exists. The built-in rate limiter uses process-local in-memory counters. |
 | `STORAGE_PROVIDER`, `UPLOAD_PATH`, `MAX_UPLOAD_SIZE` | No upload or object-storage functionality exists. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | No email sender exists. Email confirmation is currently disabled. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | No SMTP implementation is included. `IEmailSender` is the extension point; Development logs generated links with tokens redacted, while other environments fail email delivery unless an implementation is supplied. |
 | `LOG_LEVEL`, `LOG_FORMAT`, `LOG_PATH` | Use Serilog keys above. Structured JSON formatting is not explicitly configured; `LOG_FORMAT` is not consumed. |
-| `METRICS_ENABLED`, `SENTRY_DSN`, `TRACING_ENABLED` | No metrics, Sentry, tracing, or health-check integration exists. |
+| `METRICS_ENABLED`, `SENTRY_DSN`, `TRACING_ENABLED` | No metrics, Sentry, or tracing integration exists. Liveness and dependency readiness are available at `/health/live` and `/health/ready`. |
 | OpenAI, Azure OpenAI, Anthropic, Gemini variables | No AI/model integration exists. |
 | AWS/Azure credentials and subscription variables | No cloud SDK or infrastructure deployment integration exists in the repository. Supply platform-specific credentials only if a future integration needs them. |
 | `ENABLE_REGISTRATION` | Use `Features__RegistrationEnabled`. |
 | `ENABLE_ANALYTICS`, `ENABLE_CACHE`, `ENABLE_EMAIL_NOTIFICATIONS` | No corresponding feature is implemented. |
-| `DOCKER_IMAGE`, `K8S_NAMESPACE` | Build/release/deployment pipeline values, not application process configuration; no container or Kubernetes assets are present. |
+| `DOCKER_IMAGE`, `K8S_NAMESPACE` | Build/release/deployment pipeline values, not application process configuration. A Dockerfile and local Compose stack are included; no Kubernetes manifests are present. |
 
 ## Duplicate and hard-coded configuration audit
 
 ### Corrected by the environment strategy
 
-- The committed JWT example secret was removed from appsettings. The key is now
-  required, and startup checks that it contains at least 32 UTF-8 bytes.
-- JWT issuer, audience, secret, and token lifetimes are loaded once into
+- No JWT key is stored in appsettings. The RSA private-key PEM and key ID are
+  required; startup validates the key format and minimum 2048-bit size.
+- JWT issuer, audience, key material, and token lifetimes are loaded once into
   `AuthServiceSettings`, shared by issuance and bearer validation.
 - Access-token expiry previously appeared in both JWT generation and the login
   response; both now use `Jwt__AccessTokenExpirationMinutes`.
 - The seven-day refresh-token lifetime previously appeared in two controller
   actions; both now use `Jwt__RefreshTokenExpirationDays`.
-- Identity password/email settings were literals in `Program.cs`; they now use
-  required environment-backed configuration keys.
+- Identity password settings use required environment-backed configuration;
+  email confirmation is mandatory and cannot be disabled by configuration.
+- Confirmation and password-reset links use the validated
+  `Email__PublicBaseUrl`, never the incoming Host header.
 - Database connection string, rate rules, log levels, and allowed hosts were
   previously embedded in JSON. `appsettings.json` is now empty; examples hold
   the non-secret environment-specific values.
@@ -172,7 +186,7 @@ environments:
 - SQL Server provider selection and table/entity mappings. Supporting another
   DB provider requires a code/deployment architecture change, not a `DB_TYPE`
   toggle.
-- JWT algorithm (HMAC-SHA256), random refresh-token generation, claims, and
+- JWT algorithm (RS256), random refresh-token generation, claims, and
   token algorithms. These are security protocol choices, not tunable values.
 - Security response header policy and HSTS policy, which should be reviewed as
   code/security changes rather than weakened with deployment flags.
@@ -189,19 +203,23 @@ environments:
 ## Startup validation
 
 `AuthService.Infrastructure.Configuration.AuthServiceSettings.Load` validates
-the required SQL connection string, JWT key, issuer/audience, positive token
-lifetimes, allowed-host value, and Identity policy values before the host is
-built. It rejects an empty signing key, a key shorter than 32 UTF-8 bytes,
-non-positive/non-integer lifetimes, an empty host allowlist, and invalid
-booleans with an explicit startup exception. Wildcard `*` host filtering is
-rejected in Production. The optional registration flag defaults to enabled and
-rejects values other than `true` or `false`. If file logging is enabled, the
-program also validates the rolling interval name.
+the required SQL connection string, RSA private-key PEM and key ID,
+issuer/audience, public email origin, positive token lifetimes, allowed-host
+value, and Identity policy values before the host is built. It rejects an
+unreadable, invalid, or smaller-than-2048-bit RSA key, non-positive/non-integer
+lifetimes, an empty host allowlist, and invalid booleans with an explicit
+startup exception. RabbitMQ connection and event settings are also required
+outside the Testing environment. Wildcard `*` host filtering is
+rejected in Production. Production email links require HTTPS. Bootstrap-admin
+credentials must be either all configured or all omitted; an invalid or
+incomplete seed configuration stops startup. The optional registration flag
+defaults to enabled and rejects values other than `true` or `false`. If file
+logging is enabled, the program also validates the rolling interval name.
 
 The validation is intentionally fail-fast: startup should not proceed with
 authentication or data access configured with missing/invalid critical values.
-It does not validate database connectivity or migrations; those are operational
-readiness checks and should be added separately.
+The API applies EF Core migrations during startup and stops if migration or role
+seeding fails.
 
 ## Validation schema example
 
@@ -216,9 +234,17 @@ is a documentation example; it is not currently wired as a runtime validator):
   "required": [
     "ConnectionStrings__DefaultConnection",
     "AllowedHosts",
-    "Jwt__SecretKey",
+    "Jwt__PrivateKeyPath",
+    "Jwt__KeyId",
     "Jwt__Issuer",
     "Jwt__Audience",
+    "RabbitMQ__Host",
+    "RabbitMQ__Username",
+    "RabbitMQ__Password",
+    "RabbitMQ__Exchange",
+    "RabbitMQ__Queue",
+    "RabbitMQ__RoutingKey",
+    "Email__PublicBaseUrl",
     "Jwt__AccessTokenExpirationMinutes",
     "Jwt__RefreshTokenExpirationDays",
     "Identity__Password__RequiredLength",
@@ -226,14 +252,21 @@ is a documentation example; it is not currently wired as a runtime validator):
     "Identity__Password__RequireNonAlphanumeric",
     "Identity__Password__RequireUppercase",
     "Identity__Password__RequireLowercase",
-    "Identity__User__RequireUniqueEmail",
-    "Identity__SignIn__RequireConfirmedEmail"
+    "Identity__User__RequireUniqueEmail"
   ],
   "properties": {
     "ConnectionStrings__DefaultConnection": { "type": "string", "minLength": 1 },
-    "Jwt__SecretKey": { "type": "string", "minLength": 32 },
+    "Jwt__PrivateKeyPath": { "type": "string", "minLength": 1 },
+    "Jwt__KeyId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "Jwt__Issuer": { "type": "string", "minLength": 1 },
     "Jwt__Audience": { "type": "string", "minLength": 1 },
+    "RabbitMQ__Host": { "type": "string", "minLength": 1 },
+    "RabbitMQ__Username": { "type": "string", "minLength": 1 },
+    "RabbitMQ__Password": { "type": "string", "minLength": 1 },
+    "RabbitMQ__Exchange": { "type": "string", "minLength": 1 },
+    "RabbitMQ__Queue": { "type": "string", "minLength": 1 },
+    "RabbitMQ__RoutingKey": { "type": "string", "minLength": 1 },
+    "Email__PublicBaseUrl": { "type": "string", "format": "uri" },
     "Jwt__AccessTokenExpirationMinutes": { "type": "string", "pattern": "^[1-9][0-9]*$" },
     "Jwt__RefreshTokenExpirationDays": { "type": "string", "pattern": "^[1-9][0-9]*$" },
     "Identity__Password__RequiredLength": { "type": "string", "pattern": "^[1-9][0-9]*$" },
@@ -242,7 +275,6 @@ is a documentation example; it is not currently wired as a runtime validator):
     "Identity__Password__RequireUppercase": { "type": "string", "enum": ["true", "false"] },
     "Identity__Password__RequireLowercase": { "type": "string", "enum": ["true", "false"] },
     "Identity__User__RequireUniqueEmail": { "type": "string", "enum": ["true", "false"] },
-    "Identity__SignIn__RequireConfirmedEmail": { "type": "string", "enum": ["true", "false"] },
     "Features__RegistrationEnabled": { "type": "string", "enum": ["true", "false"] },
     "AllowedHosts": { "type": "string", "minLength": 1 },
     "ASPNETCORE_URLS": { "type": "string", "minLength": 1 }
@@ -251,14 +283,13 @@ is a documentation example; it is not currently wired as a runtime validator):
 }
 ```
 
-The application performs the authoritative startup checks. A schema `minLength`
-counts Unicode characters, while the implementation checks the JWT key's UTF-8
-byte length.
+The application performs the authoritative startup checks. RabbitMQ settings
+may be omitted only in the `Testing` environment.
 
 ## Ignore rules and secret handling
 
-The root `.gitignore` excludes local dotenv files while explicitly allowing the
-four sanitized examples:
+The root `.gitignore` excludes local dotenv files while explicitly allowing
+the sanitized environment examples:
 
 ```gitignore
 # Ignore real dotenv files; keep committed templates
@@ -268,6 +299,7 @@ four sanitized examples:
 !.env.development.example
 !.env.staging.example
 !.env.production.example
+!.env.compose.example
 ```
 
 Never commit:
@@ -290,34 +322,32 @@ then load it into the current shell:
 ```powershell
 Copy-Item .env.development.example .env.development
 .\scripts\Import-Env.ps1 .env.development
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$keyBytes = New-Object byte[] 32
-$rng.GetBytes($keyBytes)
-$env:Jwt__SecretKey = [Convert]::ToBase64String($keyBytes)
-$rng.Dispose()
+.\scripts\generate-jwt-keypair.ps1
 dotnet run --project .\AuthService.API\AuthService.API.csproj --no-launch-profile
 ```
 
 The importer accepts simple `KEY=VALUE` lines, ignores comments and blank
 values, strips matching surrounding quotes, performs no shell expansion, and
 does not print secret values. It is not a full Bash/Docker dotenv parser. For
-repeatable local development, use .NET User Secrets instead:
+repeatable local development, keep the private PEM in the ignored `secrets`
+directory and use environment variables or User Secrets for its path and key ID:
 
 ```powershell
 dotnet user-secrets init --project .\AuthService.API\AuthService.API.csproj
-dotnet user-secrets set "Jwt:SecretKey" "<unique-random-secret-of-at-least-32-bytes>" --project .\AuthService.API\AuthService.API.csproj
+dotnet user-secrets set "Jwt:PrivateKeyPath" "secrets/auth-service-private.pem" --project .\AuthService.API\AuthService.API.csproj
+dotnet user-secrets set "Jwt:KeyId" "<generated-key-id>" --project .\AuthService.API\AuthService.API.csproj
 ```
 
-The environment provider takes precedence over User Secrets. Do not leave an
-empty `Jwt__SecretKey` value in the process environment when expecting the
-User Secrets value to apply.
+The environment provider takes precedence over User Secrets. Do not leave
+empty `Jwt__PrivateKeyPath` or `Jwt__KeyId` values in the process environment
+when expecting User Secrets to apply.
 
 ## Environment separation
 
 | Environment | Configuration template | Secret source | Recommended policy |
 | --- | --- | --- | --- |
 | Development | `.env.development.example` | Developer process env or .NET User Secrets | LocalDB; Development Swagger; verbose logs only locally; never reuse production keys. |
-| Testing | No dedicated template yet | CI secret store / ephemeral test configuration | Isolated disposable database and unique key per run. No test project currently consumes this environment. |
+| Testing | `.env.integration` and test factory | Ephemeral Testcontainers configuration | Isolated disposable SQL Server and test-only signing key; RabbitMQ is disabled in the web host and publisher tests start their own container. |
 | Staging | `.env.staging.example` | Staging platform secret manager | Separate database, issuer/audience, signing key, and hostname from production; use production-like security with safe test data. |
 | Production | `.env.production.example` | Production secret manager/workload identity | HTTPS at trusted ingress, explicit host allowlist, restricted database access, no public Swagger, console/centralized logs, reviewed migrations. |
 
@@ -334,12 +364,13 @@ configuration and secret-management facility.
    if configuration grows. Preserve fail-fast validation and include
    environment-specific policy checks (for example, reject wildcard hosts in
    Production).
-3. Add database readiness checks and stop swallowing migration failures in
-   startup. Run production migrations as an explicit release operation.
+3. Use the existing `/health/live` and `/health/ready` checks. For production,
+   run migrations as an explicit release operation even though the API
+   currently applies them at startup.
 4. Replace in-memory rate-limit storage with a distributed store or gateway
    limit before horizontal scale-out.
-5. Add explicit trusted proxy configuration before relying on forwarded IP or
-   HTTPS headers.
+5. Configure trusted proxy addresses explicitly in each deployment and verify
+   forwarded IP and HTTPS behavior at the ingress.
 6. Use platform identity/workload identity for database and cloud services
    where supported instead of long-lived passwords.
 7. Keep `.env` solely as a developer convenience; production should inject

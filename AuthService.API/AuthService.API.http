@@ -1,6 +1,51 @@
 @AuthService.API_HostAddress = http://localhost:5170
+@accessToken = replace-with-access-token
+@refreshToken = replace-with-refresh-token
 
-GET {{AuthService.API_HostAddress}}/weatherforecast/
+### Liveness
+GET {{AuthService.API_HostAddress}}/health/live
 Accept: application/json
 
 ###
+### Readiness (SQL Server and RabbitMQ)
+GET {{AuthService.API_HostAddress}}/health/ready
+Accept: application/json
+
+###
+### Public signing keys
+GET {{AuthService.API_HostAddress}}/.well-known/jwks.json
+Accept: application/json
+
+###
+### Login with a confirmed account
+POST {{AuthService.API_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "confirmed-user@example.com",
+  "password": "replace-with-password"
+}
+
+###
+### Current user (set accessToken from the login response)
+GET {{AuthService.API_HostAddress}}/api/auth/me
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+###
+### Rotate refresh token (set refreshToken from the login response)
+POST {{AuthService.API_HostAddress}}/api/auth/refresh-token
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}
+
+###
+### Logout (revokes the supplied refresh token)
+POST {{AuthService.API_HostAddress}}/api/auth/logout
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshToken}}"
+}

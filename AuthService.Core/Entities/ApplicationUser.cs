@@ -20,7 +20,5 @@ public class ApplicationUser : IdentityUser<Guid>
 
 
     // Navigation properties
-    public virtual ICollection<UserPhone> UserPhones { get; set; } = new List<UserPhone>();
-    public virtual ICollection<UserAddress> UserAddresses { get; set; } = new List<UserAddress>();
     public virtual ICollection<RefreshToken> RefreshTokens { get; set; } = new List<RefreshToken>();
 }

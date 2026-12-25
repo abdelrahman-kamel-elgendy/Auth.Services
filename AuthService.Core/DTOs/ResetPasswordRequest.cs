@@ -11,10 +11,8 @@ public class ResetPasswordRequest
     public string Token { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Password is required!")]
-    [StringLength(100, MinimumLength = 8, ErrorMessage = "Password must be at least 8 characters!")]
+    [StringLength(100)]
     [DataType(DataType.Password)]
-    [RegularExpression(@"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$",
-        ErrorMessage = "Password must have at least 1 uppercase, 1 lowercase, 1 number, and 1 special character.")]
     public string Password { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Please confirm your password")]

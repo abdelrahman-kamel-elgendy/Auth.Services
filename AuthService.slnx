@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="AuthService.API/AuthService.API.csproj" />
+  <Project Path="AuthService.Core/AuthService.Core.csproj" />
+  <Project Path="AuthService.Infrastructure/AuthService.Infrastructure.csproj" />
+  <Project Path="tests/AuthService.IntegrationTests/AuthService.IntegrationTests.csproj" />
+</Solution>
