@@ -9,13 +9,12 @@ publish/
 *.sln.docstates
 .vs/
 .vscode/
-*.slnx
-*.sln
 
 ## User-specific files
 appsettings.*.json
 !appsettings.json
 !appsettings.Development.json
+!tests/**/appsettings.Test.json
 
 ## Databases
 *.mdf
@@ -23,16 +22,24 @@ appsettings.*.json
 *.db
 *.db3
 *.sqlite
-
-## Migrations
-Migrations
+*.pem
+secrets/
 
 ## Logs
 logs/
 *.log
+TestResults/
+**/TestResults/
 
-## .env files
+## Environment files (commit templates only)
 .env
+.env.*
+!.env.example
+!.env.development.example
+!.env.staging.example
+!.env.production.example
+!.env.compose.example
+!.env.integration
 
 ## docker
 .env.docker
