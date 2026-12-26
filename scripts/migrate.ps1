@@ -14,8 +14,8 @@ try {
     $apiProject = Join-Path $RepositoryRoot "AuthService.API\AuthService.API.csproj"
 
     Assert-AuthEfToolVersion
-    Invoke-AuthCommand dotnet @(
-        "ef", "database", "update",
+    Invoke-AuthEfCommand -Arguments @(
+        "database", "update",
         "--project", $infrastructureProject,
         "--startup-project", $apiProject,
         "--configuration", $Configuration

@@ -32,9 +32,13 @@ try {
     Write-Log ".NET 8 and ASP.NET Core 8 runtimes are installed." "SUCCESS"
 
     $envFile = Join-Path $RepositoryRoot ".env.development"
+    $environmentTemplate = Join-Path $RepositoryRoot ".env.development.example"
     if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) {
-        Copy-Item -LiteralPath (Join-Path $RepositoryRoot ".env.development.example") -Destination $envFile
+        Copy-Item -LiteralPath $environmentTemplate -Destination $envFile
         Write-Log "Created .env.development from the checked-in template."
+    }
+    else {
+        Merge-AuthEnvFileDefaults -Path $envFile -TemplatePath $environmentTemplate
     }
 
     Import-AuthEnvironment $envFile
@@ -70,8 +74,13 @@ try {
     $env:AUTH_BUILD_CONFIGURATION = $Configuration
     $solutionPath = Join-Path $RepositoryRoot "AuthService.slnx"
     Invoke-AuthCommand dotnet @("restore", $solutionPath) "Restoring solution packages."
-    Invoke-AuthCommand dotnet @("build", $solutionPath, "--no-restore", "--configuration", $Configuration, "-warnaserror") `
-        "Building the solution with warnings treated as errors."
+    Invoke-AuthCommand dotnet @(
+        "build", $solutionPath,
+        "--no-restore",
+        "--configuration", $Configuration,
+        "-warnaserror",
+        "-p:WarningsNotAsErrors=NU1902"
+    ) "Building with warnings as errors except for the reported NuGet vulnerability warning."
 
     Write-Log "Verifying SQL Server connectivity."
     $connectivity = Invoke-AuthSqlQuery -Query "SELECT 1" -Scalar
@@ -83,8 +92,8 @@ try {
     $infrastructureProject = Join-Path $RepositoryRoot "AuthService.Infrastructure\AuthService.Infrastructure.csproj"
     $apiProject = Join-Path $RepositoryRoot "AuthService.API\AuthService.API.csproj"
     Assert-AuthEfToolVersion
-    Invoke-AuthCommand dotnet @(
-        "ef", "database", "update",
+    Invoke-AuthEfCommand -Arguments @(
+        "database", "update",
         "--project", $infrastructureProject,
         "--startup-project", $apiProject,
         "--configuration", $Configuration

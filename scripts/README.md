@@ -23,10 +23,10 @@ available at `/swagger` in Development.
 
 | Script | Behavior |
 | --- | --- |
-| `setup.ps1` | Checks the SDK, creates `.env.development` and a local RSA key if needed, validates settings, restores/builds, checks SQL connectivity, applies migrations, and verifies the seeded roles. |
+| `setup.ps1` | Checks the SDK, creates `.env.development` or merges only missing defaults without overwriting existing local values, generates a local RSA key if needed, validates settings, restores/builds, checks SQL connectivity, applies migrations, and verifies the seeded roles. |
 | `run.ps1` | Loads and validates `.env.development`, prints API/Swagger URLs, then runs the API. |
 | `run-dev.ps1` | Loads and validates `.env.development`, then starts `dotnet watch run`. |
-| `build.ps1` | Restores and builds the solution with warnings treated as errors. |
+| `build.ps1` | Restores and builds with warnings treated as errors except NU1902, which remains visible as a warning because the current Azure.Identity version is not being upgraded. |
 | `migrate.ps1` | Applies pending EF Core migrations to the configured database. |
 | `new-migration.ps1 <Name>` | Creates a migration under `AuthService.Infrastructure\Data\Migrations`. |
 | `clean.ps1` | Removes known project build outputs and application/script logs. It keeps source, migrations, and local environment files. |
@@ -52,10 +52,12 @@ as errors.
 ```
 
 The scripts use Infrastructure as the migration project and API as the startup
-project. Install `dotnet-ef` 8.x to match the current EF Core packages:
+project. They restore the repository-local `dotnet-ef` 8.0.0 tool from
+`.config/dotnet-tools.json`, without changing a globally installed EF tool.
+To restore it manually:
 
 ```powershell
-dotnet tool install --global dotnet-ef --version 8.*
+dotnet tool restore --tool-manifest .\.config\dotnet-tools.json
 ```
 
 Review generated migrations and the model snapshot before committing them.

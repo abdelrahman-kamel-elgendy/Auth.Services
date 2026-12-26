@@ -329,11 +329,14 @@ The importer accepts simple `KEY=VALUE` lines, ignores comments and blank
 values, strips matching surrounding quotes, performs no shell expansion, and
 does not print secret values. It is not a full Bash/Docker dotenv parser. For
 repeatable local development, keep the private PEM in the ignored `secrets`
-directory and use environment variables or User Secrets for its path and key ID:
+directory and use environment variables or User Secrets for its path and key ID.
+Script-imported relative key paths are resolved from the repository root before
+the API starts. When using User Secrets directly, supply an absolute path:
 
 ```powershell
 dotnet user-secrets init --project .\AuthService.API\AuthService.API.csproj
-dotnet user-secrets set "Jwt:PrivateKeyPath" "secrets/auth-service-private.pem" --project .\AuthService.API\AuthService.API.csproj
+$privateKeyPath = (Resolve-Path .\secrets\auth-service-private.pem).Path
+dotnet user-secrets set "Jwt:PrivateKeyPath" $privateKeyPath --project .\AuthService.API\AuthService.API.csproj
 dotnet user-secrets set "Jwt:KeyId" "<generated-key-id>" --project .\AuthService.API\AuthService.API.csproj
 ```
 

@@ -19,11 +19,12 @@ try {
         "build", $solutionPath,
         "--no-restore",
         "--configuration", $Configuration,
-        "-warnaserror"
-    ) "Building the solution with warnings treated as errors."
+        "-warnaserror",
+        "-p:WarningsNotAsErrors=NU1902"
+    ) "Building with warnings as errors except for the reported NuGet vulnerability warning."
 
     $elapsed = (Get-Date) - $startedAt
-    Write-Log ("BUILD SUCCEEDED | Configuration: {0} | Warnings as errors: enabled | Duration: {1:mm\:ss}" -f
+    Write-Log ("BUILD SUCCEEDED | Configuration: {0} | Warnings as errors: enabled except NU1902 | Duration: {1:mm\:ss}" -f
         $Configuration, $elapsed) "SUCCESS"
 }
 catch {

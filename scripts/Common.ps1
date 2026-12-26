@@ -59,10 +59,21 @@ function New-AuthJwtPrivateKey {
 
     $parentDirectory = Split-Path -Parent $resolvedPath
     New-Item -ItemType Directory -Path $parentDirectory -Force | Out-Null
-    $rsa = [System.Security.Cryptography.RSA]::Create()
+    $rsa = [System.Security.Cryptography.RSA]::Create(3072)
     try {
-        $rsa.KeySize = 3072
-        $pem = $rsa.ExportPkcs8PrivateKeyPem()
+        $pkcs8 = if ($rsa -is [System.Security.Cryptography.RSACng]) {
+            $rsa.Key.Export([System.Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob)
+        }
+        else {
+            $rsa.ExportPkcs8PrivateKey()
+        }
+
+        $base64 = [Convert]::ToBase64String($pkcs8)
+        $pemLines = for ($offset = 0; $offset -lt $base64.Length; $offset += 64) {
+            $length = [Math]::Min(64, $base64.Length - $offset)
+            $base64.Substring($offset, $length)
+        }
+        $pem = "-----BEGIN PRIVATE KEY-----`n{0}`n-----END PRIVATE KEY-----`n" -f ($pemLines -join "`n")
         [System.IO.File]::WriteAllText(
             $resolvedPath,
             $pem,
@@ -101,6 +112,48 @@ function Remove-AuthEnvFileValue {
     $lines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
     $pattern = '^\s*' + [regex]::Escape($Name) + '\s*='
     Set-Content -LiteralPath $Path -Value @($lines | Where-Object { $_ -notmatch $pattern }) -Encoding UTF8
+}
+
+function Merge-AuthEnvFileDefaults {
+    param(
+        [Parameter(Mandatory = $true)][string] $Path,
+        [Parameter(Mandatory = $true)][string] $TemplatePath
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Environment file not found: $Path"
+    }
+    if (-not (Test-Path -LiteralPath $TemplatePath -PathType Leaf)) {
+        throw "Environment template not found: $TemplatePath"
+    }
+
+    $existingLines = @(Get-Content -LiteralPath $Path -Encoding UTF8)
+    $existingNames = @{}
+    foreach ($line in $existingLines) {
+        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=') {
+            $existingNames[$Matches[1]] = $true
+        }
+    }
+
+    $missingLines = @(
+        foreach ($line in Get-Content -LiteralPath $TemplatePath -Encoding UTF8) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=' -and
+                -not $existingNames.ContainsKey($Matches[1])) {
+                $existingNames[$Matches[1]] = $true
+                $line
+            }
+        }
+    )
+    if ($missingLines.Count -eq 0) {
+        return
+    }
+
+    $updatedLines = @($existingLines) + @(
+        "",
+        "# Missing development defaults merged from .env.development.example"
+    ) + $missingLines
+    Set-Content -LiteralPath $Path -Value $updatedLines -Encoding UTF8
+    Write-Log ("Added {0} missing development settings; existing local values were preserved." -f $missingLines.Count)
 }
 
 function Import-AuthEnvironment {
@@ -182,6 +235,7 @@ function Assert-AuthEnvironment {
     if (-not [System.IO.Path]::IsPathRooted($privateKeyPath)) {
         $privateKeyPath = Join-Path $script:RepositoryRoot $privateKeyPath
     }
+    $privateKeyPath = [System.IO.Path]::GetFullPath($privateKeyPath)
     if (-not (Test-Path -LiteralPath $privateKeyPath -PathType Leaf)) {
         throw "Jwt__PrivateKeyPath does not refer to a PEM file. Run scripts\setup.ps1 to generate a local key."
     }
@@ -190,6 +244,7 @@ function Assert-AuthEnvironment {
     if ($privateKeyContent -notmatch '-----BEGIN (?:RSA )?PRIVATE KEY-----') {
         throw "Jwt__PrivateKeyPath must contain an RSA private-key PEM file."
     }
+    [Environment]::SetEnvironmentVariable("Jwt__PrivateKeyPath", $privateKeyPath, "Process")
 
     foreach ($name in @("Jwt__AccessTokenExpirationMinutes", "Jwt__RefreshTokenExpirationDays")) {
         $number = 0
@@ -234,10 +289,27 @@ function Get-AuthDatabaseConnection {
 }
 
 function Assert-AuthEfToolVersion {
-    $output = & dotnet ef --version
-    $toolExitCode = $LASTEXITCODE
+    $manifestPath = Join-Path $script:RepositoryRoot ".config\dotnet-tools.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "The local .NET tool manifest is missing: $manifestPath"
+    }
+
+    Invoke-AuthCommand dotnet @(
+        "tool", "restore",
+        "--tool-manifest", $manifestPath
+    ) "Restoring repository-local .NET tools."
+
+    Push-Location $script:RepositoryRoot
+    try {
+        $output = & dotnet tool run dotnet-ef --version
+        $toolExitCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+
     if ($toolExitCode -ne 0) {
-        throw "The dotnet-ef tool is unavailable. Install the EF Core 8 tool with: dotnet tool install --global dotnet-ef --version 8.*"
+        throw "The repository-local dotnet-ef tool could not be run. Restore the tool manifest at $manifestPath."
     }
 
     $versionMatch = [regex]::Match(($output -join " "), '(\d+)\.\d+\.\d+')
@@ -245,11 +317,26 @@ function Assert-AuthEfToolVersion {
         throw "Could not determine the dotnet-ef version from its output."
     }
     if ([int]$versionMatch.Groups[1].Value -ne 8) {
-        throw ("dotnet-ef 8.x is required to match the EF Core 8 projects; found {0}. Install/update with: dotnet tool update --global dotnet-ef --version 8.*" -f
+        throw ("The repository-local dotnet-ef 8.x tool is required to match the EF Core 8 projects; found {0}." -f
             $versionMatch.Value)
     }
 
-    Write-Log ("EF Core CLI version {0} is compatible with the projects." -f $versionMatch.Value) "SUCCESS"
+    Write-Log ("Repository-local EF Core CLI version {0} is compatible with the projects." -f $versionMatch.Value) "SUCCESS"
+}
+
+function Invoke-AuthEfCommand {
+    param(
+        [Parameter(Mandatory = $true)][string[]] $Arguments,
+        [Parameter(Mandatory = $true)][string] $Description
+    )
+
+    Push-Location $script:RepositoryRoot
+    try {
+        Invoke-AuthCommand dotnet (@("tool", "run", "dotnet-ef") + $Arguments) $Description
+    }
+    finally {
+        Pop-Location
+    }
 }
 
 function Invoke-AuthSqlQuery {

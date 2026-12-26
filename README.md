@@ -348,8 +348,9 @@ generated artifacts and are not part of the source layout.
 
 - Visual Studio, Visual Studio Code with C# tooling, or another .NET-capable
   editor.
-- `dotnet-ef` 8.x for authoring EF Core migrations (not required merely to run
-  the API if migrations have already been added to the project).
+- The repository-local `dotnet-ef` 8.0.0 tool is restored from
+  `.config/dotnet-tools.json` by the setup and migration scripts; no global
+  EF tool change is required.
 - A SQL client for examining the database.
 - Docker Desktop or a compatible Docker daemon for the local Compose stack.
 
@@ -369,9 +370,9 @@ Run the repository setup script from PowerShell:
 ```
 
 It verifies the SDK, creates local configuration as needed, builds with
-warnings as errors, checks SQL Server access, applies migrations, and verifies
-the seeded roles. See [scripts/README.md](scripts/README.md) for prerequisites
-and individual commands.
+warnings as errors except the visible NU1902 dependency advisory, checks SQL
+Server access, applies migrations, and verifies the seeded roles. See
+[scripts/README.md](scripts/README.md) for prerequisites and individual commands.
 
 ### 2. Configure secrets and database access
 
@@ -394,14 +395,16 @@ tokens and adds a unique index.
 To apply it to another configured database, or to apply a new migration:
 
 ```powershell
-dotnet ef database update `
+dotnet tool restore --tool-manifest .\.config\dotnet-tools.json
+dotnet tool run dotnet-ef database update `
   --project .\AuthService.Infrastructure\AuthService.Infrastructure.csproj `
   --startup-project .\AuthService.API\AuthService.API.csproj
 ```
 
 To create a later schema migration, use the same project/startup-project
-arguments with `dotnet ef migrations add <MigrationName> --output-dir
-Data\Migrations`. Review and commit the migration and model snapshot.
+arguments with `dotnet tool run dotnet-ef migrations add <MigrationName>
+--output-dir Data\Migrations`. Review and commit the migration and model
+snapshot.
 
 For production, prefer reviewed migration scripts or a controlled deployment
 step instead of applying schema changes implicitly during application startup.
@@ -1035,15 +1038,17 @@ artifacts. A formal license and contribution policy require maintainer approval.
 ### The API starts, but registration/login returns errors or the logs show `Invalid object name 'Roles'`.
 
 The schema may not exist in the configured database. Verify the SQL Server
-connection and apply the checked-in migration with `dotnet ef database update`.
+connection and apply the checked-in migration with
+`dotnet tool run dotnet-ef database update`.
 Startup applies migrations and stops on failure, so the process will not serve
 requests against an uninitialized database.
 
 ### `dotnet ef` cannot find a migration or DbContext.
 
-Ensure `dotnet-ef` 8.x is installed, use `AuthService.Infrastructure` as the
-project containing the context, and specify `AuthService.API` as the startup
-project. See the migration commands above.
+Restore the repository-local tool with
+`dotnet tool restore --tool-manifest .\.config\dotnet-tools.json`. Use
+`AuthService.Infrastructure` as the project containing the context and specify
+`AuthService.API` as the startup project. See the migration commands above.
 
 ### The API fails during startup because the JWT key is missing.
 
