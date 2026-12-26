@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using AuthService.Core.Entities;
+using AuthService.Domain.Entities;
 
 namespace AuthService.Infrastructure.Data
 {

@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using AuthService.Core.Interfaces;
+using AuthService.Application.Interfaces;
 using Microsoft.Extensions.Logging;
 
 namespace AuthService.Infrastructure.Services;

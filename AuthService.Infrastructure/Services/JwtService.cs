@@ -4,10 +4,10 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
-using AuthService.Core.DTOs;
-using AuthService.Core.Entities;
-using AuthService.Core.Interfaces;
-using AuthService.Infrastructure.Configuration;
+using AuthService.Application.DTOs;
+using AuthService.Domain.Entities;
+using AuthService.Application.Interfaces;
+using AuthService.Application.Configuration;
 
 namespace AuthService.Infrastructure.Services;
 

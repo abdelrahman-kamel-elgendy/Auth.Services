@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace AuthService.Core.DTOs;
+namespace AuthService.Application.DTOs;
 
 public class ForgotPasswordRequest
 {

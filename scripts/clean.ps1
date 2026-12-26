@@ -6,11 +6,9 @@ param()
 try {
     $paths = @(
         "AuthService.API\bin", "AuthService.API\obj", "AuthService.API\logs",
-        "AuthService.Core\bin", "AuthService.Core\obj",
+        "AuthService.Application\bin", "AuthService.Application\obj",
+        "AuthService.Domain\bin", "AuthService.Domain\obj",
         "AuthService.Infrastructure\bin", "AuthService.Infrastructure\obj",
-        "tests\AuthService.IntegrationTests\bin", "tests\AuthService.IntegrationTests\obj",
-        "TestResults",
-        "tests\AuthService.IntegrationTests\TestResults"
     )
     foreach ($relativePath in $paths) {
         $targetPath = Join-Path $RepositoryRoot $relativePath
@@ -24,7 +22,7 @@ try {
     if (Test-Path -LiteralPath $logsPath) {
         Remove-Item -LiteralPath $logsPath -Recurse -Force
     }
-    Write-Log "Removed build outputs, test results, and repository logs." "SUCCESS"
+    Write-Log "Removed build outputs and repository logs." "SUCCESS"
 }
 catch {
     Write-AuthFailure $_

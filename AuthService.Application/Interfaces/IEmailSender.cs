@@ -1,4 +1,4 @@
-namespace AuthService.Core.Interfaces;
+namespace AuthService.Application.Interfaces;
 
 public interface IEmailSender
 {

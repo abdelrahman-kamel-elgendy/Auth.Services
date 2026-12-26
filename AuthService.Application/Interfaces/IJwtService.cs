@@ -1,7 +1,7 @@
-using AuthService.Core.Entities;
-using AuthService.Core.DTOs;
+using AuthService.Domain.Entities;
+using AuthService.Application.DTOs;
 
-namespace AuthService.Core.Interfaces
+namespace AuthService.Application.Interfaces
 {
     public interface IJwtService
     {

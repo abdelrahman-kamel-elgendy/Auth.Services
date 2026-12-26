@@ -14,7 +14,6 @@ publish/
 appsettings.*.json
 !appsettings.json
 !appsettings.Development.json
-!tests/**/appsettings.Test.json
 
 ## Databases
 *.mdf
@@ -28,8 +27,6 @@ secrets/
 ## Logs
 logs/
 *.log
-TestResults/
-**/TestResults/
 
 ## Environment files (commit templates only)
 .env
@@ -39,7 +36,6 @@ TestResults/
 !.env.staging.example
 !.env.production.example
 !.env.compose.example
-!.env.integration
 
 ## docker
 .env.docker

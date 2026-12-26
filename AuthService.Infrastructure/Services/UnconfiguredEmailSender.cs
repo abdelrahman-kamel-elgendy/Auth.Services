@@ -1,4 +1,4 @@
-using AuthService.Core.Interfaces;
+using AuthService.Application.Interfaces;
 
 namespace AuthService.Infrastructure.Services;
 

@@ -1,4 +1,4 @@
-namespace AuthService.Core.Entities;
+namespace AuthService.Domain.Entities;
 
 public sealed class OutboxMessage
 {

@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 
-namespace AuthService.Core.Entities;
+namespace AuthService.Domain.Entities;
 
 public class ApplicationUser : IdentityUser<Guid>
 {

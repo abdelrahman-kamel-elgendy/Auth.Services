@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Configuration;
 
-namespace AuthService.Infrastructure.Configuration;
+namespace AuthService.Application.Configuration;
 
 public sealed record AuthServiceSettings(
     string ConnectionString,

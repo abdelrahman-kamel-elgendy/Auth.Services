@@ -53,7 +53,7 @@ configuration; **Low** means non-sensitive metadata.
 
 | Variable | Purpose | Type | Example | Required | Security | Default recommendation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ASPNETCORE_ENVIRONMENT` | Select ASP.NET Core environment and Swagger visibility. | String enum | `Development`, `Staging`, `Production` | No (framework defaults to `Production`) | Moderate | Set explicitly; `Development` only on a developer machine. |
+| `ASPNETCORE_ENVIRONMENT` | Select ASP.NET Core environment and Swagger visibility. | String enum | `Development`, `Testing`, `Staging`, `Production` | No (framework defaults to `Production`) | Moderate | Set explicitly; `Development` only on a developer machine. |
 | `ASPNETCORE_URLS` | Kestrel bind addresses and ports. | Semicolon-separated URLs | `http://localhost:5170` | No | High | Bind a local loopback address in development; bind the container interface behind a trusted TLS-terminating proxy in production. |
 | `AllowedHosts` | ASP.NET Core host filtering allowlist. | Semicolon-separated host names | `localhost;127.0.0.1` | Yes | High | Explicit service hostnames; wildcard `*` is rejected in Production. |
 | `ConnectionStrings__DefaultConnection` | SQL Server connection string used by EF Core and Identity. | SQL Server connection string | LocalDB string in `.env.development.example` | Yes | Critical | LocalDB for Windows development; managed SQL Server with encryption and least-privilege identity elsewhere. |
@@ -190,11 +190,10 @@ environments:
   token algorithms. These are security protocol choices, not tunable values.
 - Security response header policy and HSTS policy, which should be reviewed as
   code/security changes rather than weakened with deployment flags.
-- Registration/password DTO annotations and regex. They are stricter than or
-  overlap some Identity options. Consolidate these rules into a shared
-  validation/policy implementation before allowing arbitrary environment
-  overrides; otherwise an operator can configure Identity and API validation
-  inconsistently.
+- Password DTO annotations enforce required values, confirmation matching, and
+  a 100-character maximum; Identity applies the configured password policy to
+  registration, change, and reset operations. Keep these bounds aligned if the
+  policy changes.
 - Framework/package versions and target framework in project files; these are
   build inputs, not runtime variables.
 - API sample host address in `AuthService.API.http`; it is an editor request
@@ -202,7 +201,7 @@ environments:
 
 ## Startup validation
 
-`AuthService.Infrastructure.Configuration.AuthServiceSettings.Load` validates
+`AuthService.Application.Configuration.AuthServiceSettings.Load` validates
 the required SQL connection string, RSA private-key PEM and key ID,
 issuer/audience, public email origin, positive token lifetimes, allowed-host
 value, and Identity policy values before the host is built. It rejects an
@@ -284,7 +283,7 @@ is a documentation example; it is not currently wired as a runtime validator):
 ```
 
 The application performs the authoritative startup checks. RabbitMQ settings
-may be omitted only in the `Testing` environment.
+may be omitted in the Testing environment.
 
 ## Ignore rules and secret handling
 
@@ -347,8 +346,8 @@ when expecting User Secrets to apply.
 | Environment | Configuration template | Secret source | Recommended policy |
 | --- | --- | --- | --- |
 | Development | `.env.development.example` | Developer process env or .NET User Secrets | LocalDB; Development Swagger; verbose logs only locally; never reuse production keys. |
-| Testing | `.env.integration` and test factory | Ephemeral Testcontainers configuration | Isolated disposable SQL Server and test-only signing key; RabbitMQ is disabled in the web host and publisher tests start their own container. |
-| Staging | `.env.staging.example` | Staging platform secret manager | Separate database, issuer/audience, signing key, and hostname from production; use production-like security with safe test data. |
+| Testing | Process environment | Isolated local configuration | RabbitMQ is not configured; the development email sender is used. |
+| Staging | `.env.staging.example` | Staging platform secret manager | Separate database, issuer/audience, signing key, and hostname from production; use production-like security with non-production data. |
 | Production | `.env.production.example` | Production secret manager/workload identity | HTTPS at trusted ingress, explicit host allowlist, restricted database access, no public Swagger, console/centralized logs, reviewed migrations. |
 
 The staging and production samples contain placeholder database hostnames and
@@ -406,6 +405,6 @@ When adding a setting:
 4. Add safe values to the neutral and relevant environment example files; never
    add live secrets.
 5. Update this reference and the README setup instructions.
-6. Add tests for missing, malformed, and valid values.
+6. Validate missing, malformed, and valid values.
 7. Check that no duplicate JSON default or conflicting hard-coded runtime value
    remains.

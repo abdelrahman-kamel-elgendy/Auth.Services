@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
-namespace AuthService.Core.Entities;
+namespace AuthService.Domain.Entities;
 
 public class RefreshToken
 {

@@ -311,35 +311,6 @@ function Get-AuthBaseUrls {
     return @($configuredUrls.Split(";") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 
-function Write-AuthTestSummary {
-    param([Parameter(Mandatory = $true)][string] $ResultsDirectory)
-
-    $reports = @(Get-ChildItem -LiteralPath $ResultsDirectory -Filter "*.trx" -File -Recurse -ErrorAction SilentlyContinue)
-    if ($reports.Count -eq 0) {
-        Write-Log "No TRX reports were produced." "WARN"
-        return
-    }
-
-    $passed = 0
-    $failed = 0
-    $skipped = 0
-    foreach ($report in $reports) {
-        [xml]$document = Get-Content -LiteralPath $report.FullName -Raw
-        foreach ($result in $document.SelectNodes("//*[local-name()='UnitTestResult']")) {
-            switch ($result.GetAttribute("outcome")) {
-                "Passed" { $passed++ }
-                "Failed" { $failed++ }
-                "NotExecuted" { $skipped++ }
-                "Skipped" { $skipped++ }
-            }
-        }
-    }
-
-    $summaryLevel = if ($failed -gt 0) { "ERROR" } else { "SUCCESS" }
-    Write-Log ("Test summary: {0} passed, {1} failed, {2} skipped. Reports: {3}" -f
-        $passed, $failed, $skipped, $ResultsDirectory) $summaryLevel
-}
-
 function Write-AuthFailure {
     param([Parameter(Mandatory = $true)][System.Management.Automation.ErrorRecord] $ErrorRecord)
 

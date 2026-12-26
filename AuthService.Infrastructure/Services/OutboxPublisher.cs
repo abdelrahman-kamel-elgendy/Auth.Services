@@ -1,6 +1,6 @@
 using System.Data;
 using System.Text;
-using AuthService.Core.Entities;
+using AuthService.Domain.Entities;
 using AuthService.Infrastructure.Configuration;
 using AuthService.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;

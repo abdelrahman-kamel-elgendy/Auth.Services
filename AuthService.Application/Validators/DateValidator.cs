@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace AuthService.Core.Validators;
+namespace AuthService.Application.Validators;
 
 public static class DateValidator
 {

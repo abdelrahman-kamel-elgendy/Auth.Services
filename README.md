@@ -27,8 +27,7 @@ Entity Framework Core with SQL Server.
 - [API reference](#api-reference)
 - [Database](#database)
 - [Security](#security)
-- [Testing and quality](#testing-and-quality)
-- [CI/CD and releases](#cicd-and-releases)
+- [Build and CI](#build-and-ci)
 - [Deployment and operations](#deployment-and-operations)
 - [Monitoring and observability](#monitoring-and-observability)
 - [Performance and scaling](#performance-and-scaling)
@@ -106,47 +105,52 @@ flowchart LR
     Client["API client"]
     subgraph API["AuthService.API — ASP.NET Core 8"]
         Pipeline["HTTP pipeline<br/>forwarded headers · security headers<br/>rate limiting · exception handling · logging"]
-        Controller["AuthController"]
-        Identity["ASP.NET Core Identity"]
-        JwtContract["IJwtService"]
+        Controller["Thin controllers"]
         Pipeline --> Controller
-        Controller --> Identity
-        Controller --> JwtContract
     end
+    App["AuthService.Application<br/>AuthService · RefreshTokenService<br/>DTOs · interfaces"]
+    AppContracts["Application interfaces"]
     subgraph Infra["AuthService.Infrastructure"]
         DbContext["ApplicationDbContext<br/>EF Core SQL Server provider"]
+        Repositories["Repositories and unit of work"]
         JwtImpl["JwtService<br/>RS256 JWT and refresh-token creation"]
         Outbox["OutboxPublisher<br/>RabbitMQ confirms and retries"]
     end
-    Core["AuthService.Core<br/>entities · DTOs · validation · interface"]
+    Domain["AuthService.Domain<br/>Identity and application entities"]
     Sql["SQL Server"]
     Rabbit["RabbitMQ"]
 
     Client -->|"HTTP / JSON"| Pipeline
-    Controller --> DbContext
-    Identity --> DbContext
-    JwtContract -. "implemented by" .-> JwtImpl
-    JwtImpl --> Identity
+    Controller --> App
+    App --> AppContracts
+    AppContracts -. "implemented by" .-> Repositories
+    AppContracts -. "implemented by" .-> JwtImpl
+    Repositories --> DbContext
     DbContext --> Sql
     DbContext --> Outbox
     Outbox --> Rabbit
-    API -. "uses" .-> Core
-    Infra -. "depends on" .-> Core
+    API --> App
+    API --> Infra
+    App --> Domain
+    Infra --> App
+    Infra --> Domain
 ```
 
 ### Components
 
 | Component | Responsibility |
 | --- | --- |
-| `AuthService.API` | HTTP routes, dependency injection, authentication configuration, Swagger, middleware, startup role seeding, and application configuration. |
-| `AuthService.Core` | Identity entities, request/response DTOs, validation, and the `IJwtService` abstraction. |
-| `AuthService.Infrastructure` | EF Core mapping, RS256 key/JWKS material, JWT service, dependency health checks, and the outbox publisher. |
-| SQL Server | Stores Identity data, user contact/address records, refresh-token records, and pending outbox events. |
+| `AuthService.API` | HTTP routes, thin controllers, middleware, extension methods, Swagger, and HTTP response mapping. |
+| `AuthService.Application` | Authentication and user-management services, DTOs, validators, and service/repository contracts. |
+| `AuthService.Domain` | Identity and application entities. |
+| `AuthService.Infrastructure` | EF Core mapping and migrations, repositories, unit of work, Identity stores, RS256/JWKS, and outbox publishing. |
+| SQL Server | Stores Identity users and profile fields, refresh-token records, and pending outbox events. |
 | RabbitMQ | Receives confirmed `UserRegistered` events published from the SQL outbox. |
 
-The API references Core and Infrastructure. Infrastructure references Core.
-Core has no project references. ASP.NET Core's built-in dependency injection
-registers the JWT implementation as a scoped service.
+References follow API → Application and Infrastructure,
+Infrastructure → Application and Domain, and Application → Domain. Identity
+data access uses `UserManager` and `SignInManager`; application data uses
+dedicated repositories and a unit of work.
 
 ### Request and token flows
 
@@ -217,12 +221,10 @@ sequenceDiagram
 | Frontend | None |
 | Infrastructure as code | None found |
 | Containers / orchestration | Multi-stage Dockerfile and local SQL Server/RabbitMQ/API Compose stack; no Kubernetes manifests |
-| CI/CD | GitHub Actions integration-test workflow |
-| Tests | xUnit integration tests with `WebApplicationFactory` and SQL Server Testcontainers |
 | Metrics / tracing | No metrics or distributed tracing provider configured |
 | External integrations | SQL Server and RabbitMQ are required outside Testing; development email links are logged with tokens redacted; no production mail transport, OAuth provider, or webhook integration is included |
 
-Package versions are declared in the three project files. The projects target
+Package versions are declared in the four project files. The projects target
 `net8.0`.
 
 ## Repository structure
@@ -250,8 +252,6 @@ Package versions are declared in the three project files. The projects target
 │   ├── run.ps1
 │   ├── run-dev.ps1
 │   ├── build.ps1
-│   ├── test.ps1
-│   ├── test-integration.ps1
 │   ├── migrate.ps1
 │   ├── new-migration.ps1
 │   ├── clean.ps1
@@ -260,40 +260,30 @@ Package versions are declared in the three project files. The projects target
 ├── AuthService.API/
 │   ├── AuthService.API.csproj
 │   ├── Program.cs
-│   ├── AuthService.API.http
-│   ├── appsettings.json
-│   ├── appsettings.Development.json
-│   ├── Properties/
-│   │   └── launchSettings.json
+│   ├── Configuration/
 │   ├── Controllers/
-│   │   └── AuthController.cs
+│   ├── Extensions/
+│   ├── Exceptions/
 │   ├── Middleware/
-│   │   ├── ExceptionHandlingMiddleware.cs
-│   │   └── SecurityHeadersMiddleware.cs
 │   └── Models/
-│       └── ApiResponse.cs
-├── AuthService.Core/
-│   ├── AuthService.Core.csproj
+├── AuthService.Application/
+│   ├── AuthService.Application.csproj
+│   ├── Configuration/
 │   ├── DTOs/
-│   │   ├── AuthResponse.cs
-│   │   ├── ChangePasswordRequest.cs
-│   │   ├── ForgotPasswordRequest.cs
-│   │   ├── LoginRequest.cs
-│   │   ├── RefreshTokenRequest.cs
-│   │   ├── RegisterRequest.cs
-│   │   └── ResetPasswordRequest.cs
-│   ├── Entities/
-│   │   ├── ApplicationRole.cs
-│   │   ├── ApplicationUser.cs
-│   │   ├── RefreshToken.cs
+│   ├── Events/
 │   ├── Interfaces/
-│   │   └── IJwtService.cs
+│   ├── Results/
+│   ├── Services/
+│   │   ├── AuthService.cs
+│   │   ├── RefreshTokenService.cs
+│   │   └── UserManagementService.cs
 │   └── Validators/
-│       └── DateValidator.cs
+├── AuthService.Domain/
+│   ├── AuthService.Domain.csproj
+│   └── Entities/
 ├── AuthService.Infrastructure/
 │   ├── AuthService.Infrastructure.csproj
 │   ├── Configuration/
-│   │   └── AuthServiceSettings.cs
 │   ├── Data/
 │   │   ├── Migrations/
 │   │   │   ├── 20261020112409_InitialCreate.cs
@@ -302,30 +292,24 @@ Package versions are declared in the three project files. The projects target
 │   │   │   ├── 20261225231000_RemoveNormalizedUsername.cs
 │   │   │   ├── 20261225232000_RemoveUserContactTables.cs
 │   │   │   └── ApplicationDbContextModelSnapshot.cs
+│   │   ├── UnitOfWork/
 │   │   └── ApplicationDbContext.cs
+│   ├── Repositories/
 │   └── Services/
-│       └── JwtService.cs
-└── tests/
-    └── AuthService.IntegrationTests/
-        ├── Auth/
-        ├── Authorization/
-        ├── Database/
-        ├── Helpers/
-        ├── Infrastructure/
-        ├── Middleware/
-        ├── Security/
-        └── Validation/
 ```
 
 ### Important files
 
-- `AuthService.slnx` lists the API, Core, Infrastructure, and integration test projects.
-- `AuthService.API/Program.cs` configures services and middleware, applies EF
-  Core migrations at startup, and seeds the default roles.
-- `AuthService.API/Controllers/AuthController.cs` implements authentication,
-  email, password-recovery, current-user, and session routes.
-- `AuthService.API/Controllers/AdminUsersController.cs` implements
-  Admin-authorized account blocking and role management.
+- `AuthService.slnx` lists the API, Application, Domain, and Infrastructure projects.
+- `AuthService.API/Program.cs` composes the API and calls setup extension
+  methods; API extensions configure services, middleware, and database startup.
+- `AuthService.API/Controllers/` contains HTTP-only controllers that delegate
+  application operations.
+- `AuthService.Application/Services/` contains authentication, refresh-token,
+  and administrator user-management workflows.
+- `AuthService.Application/Interfaces/` defines application and persistence
+  contracts.
+- `AuthService.Domain/Entities/` contains Identity and application entities.
 - `AuthService.API/appsettings.json` and `appsettings.Development.json` are
   intentionally empty; runtime configuration comes from environment variables
   and development user secrets.
@@ -337,12 +321,12 @@ Package versions are declared in the three project files. The projects target
   application entities to database tables.
 - `AuthService.Infrastructure/Services/JwtService.cs` creates JWTs and random
   refresh-token values.
-- `AuthService.Infrastructure/Configuration/AuthServiceSettings.cs` validates
+- `AuthService.Application/Configuration/AuthServiceSettings.cs` validates
   required runtime settings before the application starts.
 - `docs/environment-variables.md` documents supported settings, unused generic
   template names, secret handling, and environment separation.
 - `scripts/` contains shared PowerShell helpers and commands for setup,
-  running, building, testing, migrations, cleanup, and health checks. See
+  running, building, migrations, cleanup, and health checks. See
   [scripts/README.md](scripts/README.md).
 - `.gitignore` excludes build output, local settings, logs, and database files;
   EF Core migration source is kept in version control.
@@ -367,7 +351,7 @@ generated artifacts and are not part of the source layout.
 - `dotnet-ef` 8.x for authoring EF Core migrations (not required merely to run
   the API if migrations have already been added to the project).
 - A SQL client for examining the database.
-- Docker Desktop or a compatible Docker daemon for integration tests.
+- Docker Desktop or a compatible Docker daemon for the local Compose stack.
 
 There is no frontend toolchain, JavaScript package manager, Python runtime,
 or Kubernetes requirement for the current source.
@@ -848,8 +832,8 @@ For a production SQL Server deployment:
   actual Swagger/static content served in Development.
 - Configure `/health/live` and `/health/ready` probes; readiness checks SQL
   Server and RabbitMQ.
-- Add security tests, dependency vulnerability scanning, and a documented
-  response process.
+- Perform security validation, dependency vulnerability scanning, and maintain
+  a documented response process.
 
 This repository has no formal encryption-at-rest configuration; database,
 backup, and disk encryption must be configured in the chosen SQL Server hosting
@@ -872,65 +856,31 @@ vulnerability reporting is enabled for the repository, use that channel.
 Otherwise contact the repository maintainers privately before public
 disclosure. No dedicated security contact is defined in this repository.
 
-## Testing and quality
+## Build and CI
 
-`tests/AuthService.IntegrationTests` exercises the ASP.NET Core pipeline and
-SQL Server persistence using xUnit, `WebApplicationFactory`, and a disposable
-SQL Server Testcontainer. The outbox publisher test also uses a RabbitMQ
-Testcontainer. The shared fixture applies EF migrations, seeds the
-`User`, `Manager`, and `Admin` roles, then resets application tables between
-tests with Respawn. Tests are serialized against the shared container.
-
-Available baseline validation:
+Restore and build the solution with the .NET 10 SDK:
 
 ```powershell
 dotnet restore .\AuthService.slnx
 dotnet build .\AuthService.slnx --no-restore
-dotnet test .\tests\AuthService.IntegrationTests\AuthService.IntegrationTests.csproj
 ```
 
-Docker Desktop or another Docker-compatible daemon must be running for the
-integration test command. The tests boot SQL Server and RabbitMQ automatically;
-no local dependency installation or manual database setup is required. A test-only JWT key
-and reduced logging levels are configured by the test factory and
-`tests/AuthService.IntegrationTests/appsettings.Test.json`. Never reuse that
-key outside test runs. `.env.integration` documents the test environment name;
-it does not contain credentials and is not loaded by the application.
+This repository currently contains no test projects and no GitHub Actions
+build/test workflow. There is no release automation or versioning policy.
 
-Coverage includes registration/email confirmation, password recovery and
-validation, login/lockout, JWT claims/signature/lifetime/session invalidation,
-refresh rotation/replay/concurrency/expiry, logout-all, password changes,
-administrator block/role management, bootstrap-admin seeding, migrations,
-Identity and refresh-token persistence, cascade deletes, security headers,
-exception handling, and rate limiting. Role-gated probe endpoints are used
-only to exercise authorization policies in integration tests.
-
-Tests use unique Bogus-backed identities and a Respawn database reset. They
-share one SQL Server container per test collection and run sequentially to
-avoid reset races. CI runs this suite on a GitHub-hosted Linux runner, where Docker is available,
-and uploads the TRX test report even on failure.
-
-## CI/CD and releases
-
-The GitHub Actions integration pipeline is defined in
-`.github/workflows/integration-tests.yml`. There is no release automation or
-versioning policy.
-
-### Recommended pipeline stages
+### Recommended release stages
 
 1. Restore packages and compile the solution.
-2. Run unit and integration tests against an ephemeral database.
-3. Scan dependencies and publish test/coverage artifacts.
-4. Build a versioned, immutable deployment artifact.
-5. Apply reviewed database migration scripts in a controlled stage.
-6. Deploy to staging, run smoke tests, then require approval for production.
-7. Monitor health and errors; roll back the application artifact if needed.
+2. Run appropriate external validation against an isolated database and broker.
+3. Scan dependencies and build a versioned, immutable deployment artifact.
+4. Apply reviewed database migration scripts in a controlled stage.
+5. Deploy to staging, run smoke checks, then require approval for production.
+6. Monitor health and errors; roll back the application artifact if needed.
 
 No release tags or semantic-versioning convention are currently defined. Establish
 a versioning policy before publishing packages or client integrations. For
-database rollback, prefer a tested forward-fix unless a migration is explicitly
+database rollback, prefer a forward-fix unless a migration is explicitly
 reversible and data-safe.
-
 ## Deployment and operations
 
 ### Current deployment support
@@ -1014,7 +964,7 @@ assume an application rollback can reverse a destructive schema migration.
 - Logs are written to console and to daily rolling files under
   `AuthService.API/logs/auth-service-*.txt`.
 - ASP.NET request logging is enabled through `UseSerilogRequestLogging()`.
-- Controller actions log registration/login attempts and caught failures.
+- Application services log selected authentication outcomes and failures.
 
 ### Not configured
 
@@ -1048,8 +998,7 @@ Regular maintainers should:
 
 - Keep .NET and NuGet dependencies on supported, patched versions and review
   compatibility before upgrades.
-- Run restore, build, tests, and dependency/security scans for dependency
-  changes.
+- Run restore, build, and dependency/security scans for dependency changes.
 - Review database migrations and confirm they are included in source control.
 - Rotate credentials and signing secrets under a documented procedure.
 - Inspect log volume, retention, access, and personal-data exposure.
@@ -1060,8 +1009,8 @@ Regular maintainers should:
   change.
 
 For a .NET major-version upgrade, update target frameworks, packages, hosting
-runtime, CI (once present), and deployment images together; run migration and
-authentication regression tests before release.
+runtime, CI (once present), and deployment images together; validate migrations
+and authentication flows before release.
 
 ## Contributing
 
@@ -1070,13 +1019,12 @@ Until maintainers define one, contributors should:
 
 1. Open an issue or discussion for a substantial behavior or schema change.
 2. Create a focused branch from the default branch.
-3. Keep changes scoped and preserve the Core → Infrastructure → API dependency
-   direction.
-4. Add or update tests when test infrastructure is introduced.
-5. Run `dotnet build .\AuthService.slnx` and document any unverified behavior.
-6. Include reviewed migration files for schema changes and keep secrets out of
+3. Keep changes scoped and preserve the Domain → Application → Infrastructure
+   dependency direction, with API depending on Application and Infrastructure.
+4. Run `dotnet build .\AuthService.slnx` and document any unverified behavior.
+5. Include reviewed migration files for schema changes and keep secrets out of
    commits.
-7. Open a pull request with context, validation results, security impact, and
+6. Open a pull request with context, validation results, security impact, and
    migration/deployment notes.
 
 Use descriptive commits and avoid unrelated formatting or generated build
@@ -1175,10 +1123,6 @@ dotnet build .\AuthService.slnx --no-restore
 .\scripts\setup.ps1
 .\scripts\run.ps1
 .\scripts\run-dev.ps1
-
-# Run unit/integration tests
-.\scripts\test.ps1
-.\scripts\test-integration.ps1
 
 # Check the local Swagger endpoint (development template)
 Invoke-WebRequest http://localhost:5170/swagger/index.html

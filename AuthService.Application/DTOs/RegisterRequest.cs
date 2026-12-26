@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
-using AuthService.Core.Validators;
+using AuthService.Application.Validators;
 
-namespace AuthService.Core.DTOs;
+namespace AuthService.Application.DTOs;
 
 public class RegisterRequest
 {
